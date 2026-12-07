@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### MIB
+
+- Each mission can name where its MIB comes from (`mib.source` in the config, or `MUST_TUI_MIB_SOURCE`): a local
+  `pcf.dat`, its directory, or a `.tar.gz`/`.zip` with one, or an `http(s)://` URL of any of these.
+- A downloaded MIB is cached per mission and refreshed after `mib.max_age_hours` (default 24) in the background;
+  if that fails, the cached copy stays in use with a warning.
+- `F5` and `Ctrl+R` also fetch the MIB again. The status bar shows the number of PCF entries and where they came from.
+- `mib` can be a list of sources, merged in order (the last one wins for a parameter in several), e.g. a newer,
+  partial MIB on top of the bundled one: `["bundled", "~/data/mib.zip"]`. `MUST_TUI_MIB_SOURCE` takes `;`-separated
+  sources.
+- `F9` shows the MIB info: per source its file, date, version (from `vdf.dat`), number of entries, and which
+  entries it overrides or are overridden by a later source.
+- `--init-config` also asks for the MIB source.
+- The bundled PLATO `pcf.dat` is now only used for the PLATO data provider when no other MIB can be loaded, or
+  when it's listed as the `bundled` source.
+- Fixed: a unit given as `NULL` in the MIB (e.g. PLATO's MIB 5.2) is shown as no unit.
+
 ### Missions
 
 - must-tui is no longer tied to PLATO: the config file can describe several missions in a `missions` section, each

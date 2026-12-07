@@ -31,7 +31,7 @@ def run(path, answers, password=""):
 
 def test_writes_a_config_with_one_default_mission_that_load_profile_accepts(tmp_path):
     path = tmp_path / "must-tui" / "config.json"
-    code, _ = run(path, ["https://must.example/", "me", "ARIEL", ""], password="secret")
+    code, _ = run(path, ["https://must.example/", "me", "ARIEL", "", ""], password="secret")
 
     assert code == 0
     assert json.loads(path.read_text()) == {
@@ -48,20 +48,20 @@ def test_writes_a_config_with_one_default_mission_that_load_profile_accepts(tmp_
 
 def test_config_file_is_readable_by_the_owner_only(tmp_path):
     path = tmp_path / "config.json"
-    run(path, ["https://must.example", "me", "PLATO", ""], password="secret")
+    run(path, ["https://must.example", "me", "PLATO", "", ""], password="secret")
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
 def test_empty_username_and_password_are_not_stored(tmp_path):
     path = tmp_path / "config.json"
-    run(path, ["https://must.example", "", "PLATO", "plato"])
+    run(path, ["https://must.example", "", "PLATO", "plato", ""])
     config = json.loads(path.read_text())
     assert "username" not in config and "password" not in config
 
 
 def test_invalid_answers_are_asked_again(tmp_path):
     path = tmp_path / "config.json"
-    code, output = run(path, ["must.example", "https://must.example", "me", "", "PLATO", "../evil", "plato-1"])
+    code, output = run(path, ["must.example", "https://must.example", "me", "", "PLATO", "../evil", "plato-1", ""])
 
     assert code == 0
     assert any("must start with https://" in line for line in output)
@@ -105,7 +105,7 @@ def test_offer_declined_continues_without_a_file(tmp_path):
 
 def test_offer_accepted_by_default_creates_the_file(tmp_path):
     path = tmp_path / "config.json"
-    answers = ["", "https://must.example", "me", "PLATO", ""]
+    answers = ["", "https://must.example", "me", "PLATO", "", ""]
     assert offer_init_config(path, scripted(answers), lambda _p: "", lambda _line: None)
     assert load_profile(path).data_provider == "PLATO"
 
@@ -114,3 +114,11 @@ def test_offer_accepted_but_cancelled_reports_failure(tmp_path):
     path = tmp_path / "config.json"
     assert not offer_init_config(path, scripted(["y"]), lambda _p: "", lambda _line: None)
     assert not path.exists()
+
+
+def test_mib_source_is_stored_in_the_mission(tmp_path):
+    path = tmp_path / "config.json"
+    run(path, ["https://must.example", "me", "ARIEL", "", "https://mib.example/ariel/mib.tar.gz"])
+    config = json.loads(path.read_text())
+    assert config["missions"]["ariel"]["mib"] == {"source": "https://mib.example/ariel/mib.tar.gz"}
+    assert [spec.source for spec in load_profile(path).mib_sources] == ["https://mib.example/ariel/mib.tar.gz"]

@@ -28,9 +28,16 @@ from rapidfuzz import fuzz as rf_fuzz, process
 # raises TypeError.
 import plotext
 
-from must_tui.dialogs import ErrorDialog, HelpDialog, TimeRangeDialog, WarningDialog, YAxisRangeDialog
+from must_tui.dialogs import (
+    ErrorDialog,
+    HelpDialog,
+    MibInfoDialog,
+    TimeRangeDialog,
+    WarningDialog,
+    YAxisRangeDialog,
+)
 from must_tui.matplotlib_bridge import MatplotlibPlotter, can_open_matplotlib_window
-from must_tui.mib import read_pcf
+from must_tui.mib_source import MibLoadResult, format_mib_status, load_mib_async, mib_info_markdown
 from must_tui.parameter_cache import get_parameter_cache_updated_at
 from must_tui.profile import MissionProfile, load_profile
 from must_tui.time_range_input import TimeRange, TimeRangeInput, format_datetime, parse_datetime, utc_timestamp
@@ -774,11 +781,12 @@ class MUSTApp(App[None]):
         Binding("f2", "toggle_plot_backend", "Toggle plot backend", show=False),
         Binding("f3", "marker", "Cycle markers", show=False),
         Binding("f4", "app.toggle_dark", "Toggle light/dark mode", show=False),
-        Binding("f5", "refresh_parameter_cache", "Refresh parameter cache", show=False),
-        Binding("ctrl+r", "reset_parameter_cache", "Reset parameter cache", show=False),
+        Binding("f5", "refresh_parameter_cache", "Refresh parameter cache and MIB", show=False),
+        Binding("ctrl+r", "reset_parameter_cache", "Reset parameter cache, refresh MIB", show=False),
         Binding("f6", "choose_time_range", "Choose time range (presets, data range, recent)", show=False),
         Binding("f7", "toggle_points_only", "Toggle lines / points only", show=False),
         Binding("f8", "toggle_notifications", "Mute / unmute notifications (warnings and errors still show)", show=False),
+        Binding("f9", "show_mib_info", "MIB info: sources, versions, which source overrides which", show=False),
     ]
 
     MARKERS = {
@@ -829,6 +837,8 @@ class MUSTApp(App[None]):
         self.must_ctx: MustContext = MustContext()
         self.pars: dict[str, dict] = {}
         self.pars_info: dict = {}
+        self.mib: MibLoadResult = MibLoadResult()
+        """The loaded MIB and where it came from; `pars_info` is its PCF."""
         self.pars_catalog: dict = {}
         self.pars_mapping: dict = {}
         self.pars_descriptions: dict[str, str] = {}
@@ -878,14 +888,9 @@ class MUSTApp(App[None]):
             self._set_loading_status("Continuing without WebMUST connection…")
 
         self._set_loading_status("Loading MIB parameter info…")
-        try:
-            pcf_path = importlib.resources.files("must_tui").joinpath("data/mib/pcf.dat")
-            pcf_content = await read_pcf(pcf_path)
-            self.pars_info = pcf_content.get("pcf", {})
-            log.info(f"Loaded {len(self.pars_info)} MIB entries from pcf.dat for ParameterInfo enrichment.")
-        except Exception as exc:
-            self.pars_info = {}
-            log.warning(f"Could not load optional pcf.dat for ParameterInfo enrichment: {exc}")
+        # A stale cached copy is used as is, and refreshed in the background once the main screen shows.
+        self._apply_mib(await load_mib_async(self.profile, allow_stale=True))
+        log.info(f"MIB for mission {self.profile.name}: {len(self.pars_info)} PCF entries ({self.mib.origin}).")
 
         self._set_loading_status("Loading parameter catalog…")
         if self.offline_mode:
@@ -914,8 +919,37 @@ class MUSTApp(App[None]):
             if should_abort:
                 return
 
+        if self.mib.warning:
+            self.notify(self.mib.warning, title="MIB", severity="warning")
+        if self.mib.stale:
+            self.refresh_mib()
+
         if self.must_ctx.authenticated and self._parameter_cache_is_stale():
             asyncio.create_task(self.refresh_parameter_catalog(force_refresh=True))
+
+    def _apply_mib(self, result: MibLoadResult) -> None:
+        """Use `result` as the MIB: for the parameter info panel, and the descriptions in the parameter list."""
+
+        self.mib = result
+        self.pars_info = result.pcf
+        if self.pars_catalog:
+            self._apply_parameter_catalog(self.pars_catalog)  # the labels use PCF descriptions; updates status bar
+        else:
+            self._update_status_bar()
+
+    @work(exclusive=True, group="mib")
+    async def refresh_mib(self, force_refresh: bool = False) -> None:
+        """Load the MIB again (from its source, or a fresh cached copy unless `force_refresh`), in the background."""
+
+        if not self.profile.mib_sources:
+            return  # nothing to refresh: the bundled MIB (or none)
+        result = await load_mib_async(self.profile, force_refresh=force_refresh)
+        if result.warning:
+            self.notify(result.warning, title="MIB", severity="warning")
+        if result.pcf or not self.pars_info:  # never replace a loaded MIB by none
+            self._apply_mib(result)
+        if force_refresh and not result.warning:
+            self.notify(f"MIB reloaded: {len(result.pcf):,} PCF entries ({result.origin}).", title="MIB")
 
     def _parameter_cache_is_stale(self) -> bool:
         updated_at = get_parameter_cache_updated_at(data_provider=self.DATA_PROVIDER)
@@ -935,7 +969,10 @@ class MUSTApp(App[None]):
 
         state = "online" if self.must_ctx.authenticated else "offline"
         age = format_cache_age(get_parameter_cache_updated_at(data_provider=self.DATA_PROVIDER))
-        status_bar.update(f"{self._mission_label()} · {state} · {len(self.options):,} parameters (cache: {age})")
+        status_bar.update(
+            f"{self._mission_label()} · {state} · {len(self.options):,} parameters (cache: {age})"
+            f" · {format_mib_status(self.mib)}"
+        )
 
     def _mission_label(self) -> str:
         """The data provider, preceded by the mission name when that differs from it (e.g. `ariel: ARIEL_DP`)."""
@@ -1505,6 +1542,9 @@ class MUSTApp(App[None]):
     def action_show_help(self) -> None:
         self.push_screen(HelpDialog(load_help_markdown()))
 
+    def action_show_mib_info(self) -> None:
+        self.push_screen(MibInfoDialog(mib_info_markdown(self.profile, self.mib)))
+
     def action_toggle_jump(self) -> None:
         controls = self._get_main_controls()
         if controls is None:
@@ -1517,10 +1557,12 @@ class MUSTApp(App[None]):
 
     def action_refresh_parameter_cache(self) -> None:
         asyncio.create_task(self.refresh_parameter_catalog(force_refresh=True))
+        self.refresh_mib(force_refresh=True)
 
     def action_reset_parameter_cache(self) -> None:
         reset_parameter_cache(self.DATA_PROVIDER)
         asyncio.create_task(self.refresh_parameter_catalog(force_refresh=True))
+        self.refresh_mib(force_refresh=True)
 
     @on(Checkbox.Changed, "#regex-checkbox")
     def toggle_regex(self, event: Checkbox.Changed) -> None:

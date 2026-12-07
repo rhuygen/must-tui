@@ -317,7 +317,8 @@ parameters currently loaded, and how long ago the parameter cache was last refre
 On startup the app shows a loading screen while it:
 
 1. Authenticates with the MUST server.
-2. Loads MIB parameter info from the bundled `pcf.dat`.
+2. Loads the mission's MIB parameter info (`pcf.dat`) from its configured source, see
+   [MIB](user.md#mib).
 3. Fetches the parameter catalog.
 
 If authentication fails the app offers the choice to **Abort** or continue in **offline mode**

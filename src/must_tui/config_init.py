@@ -27,8 +27,9 @@ def build_config(
     password: str,
     mission: str,
     data_provider: str,
+    mib_source: str = "",
 ) -> dict[str, Any]:
-    """Return the content of a config file with one mission; empty username/password are left out."""
+    """Return the content of a config file with one mission; empty username/password/MIB source are left out."""
 
     config: dict[str, Any] = {"base_url": base_url}
     if username:
@@ -37,6 +38,8 @@ def build_config(
         config["password"] = password
     config["default_mission"] = mission
     config["missions"] = {mission: {"data_provider": data_provider}}
+    if mib_source:
+        config["missions"][mission]["mib"] = {"source": mib_source}
     return config
 
 
@@ -87,7 +90,13 @@ def prompt_config(
             break
         print_fn("Use letters, digits, '_', '-' and '.', starting with a letter or digit.")
 
-    return build_config(base_url, username, password.strip(), mission, data_provider)
+    mib_source = _ask(
+        input_fn,
+        "MIB source: path or http(s) URL of pcf.dat, its directory, or a .tar.gz/.zip (leave empty for none)",
+        required=False,
+    )
+
+    return build_config(base_url, username, password.strip(), mission, data_provider, mib_source)
 
 
 def run_init_config(

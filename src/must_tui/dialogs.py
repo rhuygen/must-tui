@@ -106,6 +106,10 @@ class HelpDialog(ModalScreen[None]):
         self.dismiss(None)
 
 
+class MibInfoDialog(HelpDialog):
+    """The MIB info popup (F9): the Markdown from `mib_source.mib_info_markdown()`, in a wider box than the help."""
+
+
 YAxisRangeResult = Union[tuple, str, None]
 """The dialog's result: an explicit `(ymin, ymax)`, the string `"auto"`, or `None` for cancelled."""
 

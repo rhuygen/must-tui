@@ -24,12 +24,18 @@ The mission is selected by, in this order: the `mission` argument (`must-tui --m
 variable `MUST_TUI_MISSION`, the config's `default_mission`, and the only mission when exactly one is configured.
 `MUST_TUI_DATA_PROVIDER` overrides the selected mission's data provider.
 
+A mission (or, in a legacy config, the top level) can name where its MIB comes from: `"mib": "<path or URL>"`,
+`"mib": {"source": "<path or URL>", "max_age_hours": 24}`, or a list of these, merged in order (for a parameter in
+several, the last one wins). `MUST_TUI_MIB_SOURCE` (sources separated by `;`) replaces them. See
+`must_tui.mib_source` for the supported sources.
+
 A config without a `missions` section (the format before mission profiles) still works for now: it gives one
 mission whose data provider is the top-level `data_provider`, or `PLATO` (deprecated) when that is missing too.
 """
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import re
@@ -52,6 +58,9 @@ CREDENTIAL_ENV_VARS = {
 LEGACY_DATA_PROVIDER = "PLATO"
 """Data provider used for a config without `missions` and without `data_provider` (deprecated)."""
 
+DEFAULT_MIB_MAX_AGE = datetime.timedelta(days=1)
+"""Default `mib.max_age_hours`: like the parameter catalog, a downloaded MIB is refreshed once a day."""
+
 _MISSION_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 """Allowed mission names: they are used as a directory name in the cache, so no path separators."""
 
@@ -67,6 +76,16 @@ class ConfigError(ValueError):
 
 
 @dataclass(frozen=True)
+class MibSourceSpec:
+    """One configured MIB source."""
+
+    source: str
+    """A local path, a URL, or `bundled` (see `must_tui.mib_source`)."""
+    max_age: datetime.timedelta = DEFAULT_MIB_MAX_AGE
+    """How long a downloaded copy is used before it is fetched again (remote sources only)."""
+
+
+@dataclass(frozen=True)
 class MissionProfile:
     """The resolved settings for one mission."""
 
@@ -78,6 +97,9 @@ class MissionProfile:
     """Resolved `CREDENTIAL_KEYS` (env vars applied). Not in `repr()`, so a profile can be logged safely."""
     legacy: bool = False
     """The profile came from a config without a `missions` section."""
+    mib_sources: tuple[MibSourceSpec, ...] = ()
+    """Where the mission's MIB comes from (see `must_tui.mib_source`), merged in this order: for a parameter in
+    several sources, the last one wins. Empty = not configured."""
 
 
 def default_config_file() -> Path:
@@ -153,6 +175,47 @@ def _resolve_credentials(*layers: dict[str, Any]) -> dict[str, Any]:
     return credentials
 
 
+def _resolve_mib_source(item: Any, where: str) -> MibSourceSpec:
+    """Parse one MIB source: a string, or `{"source": ..., "max_age_hours": ...}`."""
+
+    if isinstance(item, str):
+        item = {"source": item}
+    elif not isinstance(item, dict):
+        raise ConfigError(f"Each MIB source of {where} must be a path/URL or an object with 'source'.")
+
+    source = item.get("source")
+    if not isinstance(source, str) or not source.strip():
+        raise ConfigError(f"'source' of a MIB source of {where} must be a path or URL.")
+
+    max_age_hours = item.get("max_age_hours", DEFAULT_MIB_MAX_AGE.total_seconds() / 3600)
+    if isinstance(max_age_hours, bool) or not isinstance(max_age_hours, (int, float)) or max_age_hours < 0:
+        raise ConfigError(f"'max_age_hours' of a MIB source of {where} must be a number of hours, 0 or more.")
+
+    return MibSourceSpec(source.strip(), datetime.timedelta(hours=max_age_hours))
+
+
+def _resolve_mib(mib: Any, where: str) -> dict[str, Any]:
+    """Parse a `mib` setting: one source (see `_resolve_mib_source()`) or a list of them, merged in that order.
+
+    `MUST_TUI_MIB_SOURCE` (one source, or several separated by `;`) replaces the configured sources. Returns the
+    `MissionProfile` field `mib_sources`.
+    """
+
+    env_sources = os.getenv("MUST_TUI_MIB_SOURCE")
+    if env_sources:
+        mib = [item for item in env_sources.split(";") if item.strip()]
+        where = "MUST_TUI_MIB_SOURCE"
+
+    if mib is None:
+        items = []
+    elif isinstance(mib, list):
+        items = mib
+    else:
+        items = [mib]
+
+    return {"mib_sources": tuple(_resolve_mib_source(item, where) for item in items)}
+
+
 def profile_from_config(config: dict[str, Any], mission: str | None = None) -> MissionProfile:
     """Resolve the mission profile from an already-read config (see the module docstring for the rules)."""
 
@@ -171,6 +234,7 @@ def profile_from_config(config: dict[str, Any], mission: str | None = None) -> M
             data_provider=str(data_provider),
             credentials=_resolve_credentials(config),
             legacy=True,
+            **_resolve_mib(config.get("mib"), "the config file"),
         )
 
     if not isinstance(config["missions"], dict):
@@ -193,6 +257,7 @@ def profile_from_config(config: dict[str, Any], mission: str | None = None) -> M
         name=name,
         data_provider=str(data_provider),
         credentials=_resolve_credentials(config, entry),
+        **_resolve_mib(entry.get("mib"), f"mission '{name}'"),
     )
 
 

@@ -202,6 +202,12 @@ HelpDialog > Vertical {
     }
 }
 
+MibInfoDialog > Vertical {
+    /* Wider than the help (whose rules it inherits): the file paths in its tables are long. */
+    width: 90%;
+    height: 90%;
+}
+
 YAxisRangeDialog {
     align: center middle;
 }

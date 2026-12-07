@@ -122,6 +122,57 @@ still override the credentials of the selected mission, and `MUST_TUI_DATA_PROVI
 must-tui runs for one mission; start a second one in another terminal to look at two missions side by side. The
 status bar shows the data provider in use, and each mission remembers its own recent time ranges.
 
+### MIB
+
+The parameter info panel and the descriptions in the parameter list come from the mission's MIB (its PCF file,
+`pcf.dat`). Tell must-tui where to find it with `mib` in the mission:
+
+```json
+"missions": {
+	"ariel": {
+		"data_provider": "ARIEL",
+		"mib": {"source": "https://mib.example.org/ariel/mib.tar.gz", "max_age_hours": 24}
+	}
+}
+```
+
+`"mib": "<source>"` is short for `{"source": "<source>"}`. A source can be:
+
+- **a local path** (or `file://` URL) of `pcf.dat`, of a directory containing it, or of a `.tar`, `.tar.gz`/`.tgz`
+  or `.zip` archive with a `pcf.dat` inside. It is read at every start.
+- **an `http://` or `https://` URL** of such a file or archive. The downloaded `pcf.dat` is kept in
+  `~/.cache/must-tui/mib/<mission>/` and used until it is older than `max_age_hours` (default 24). must-tui then
+  starts with that copy and fetches a new one in the background. When the download fails, it keeps using the
+  copy it has, with a warning.
+- **`bundled`**: the PCF that comes with must-tui (PLATO's).
+
+`mib` can also be a list of sources. They are merged in that order: for a parameter that is in several of them, the
+last one wins. For example, a newer MIB that only covers part of the parameters, on top of the bundled one:
+
+```json
+"plato": {
+	"data_provider": "PLATO",
+	"mib": ["bundled", "~/data/MIB-5.2/PLATO_TMTCICD_AnnexD_MIB.zip"]
+}
+```
+
+When one of several sources can't be loaded, must-tui uses the others and shows a warning.
+`MUST_TUI_MIB_SOURCE` replaces the configured sources; separate several with `;`.
+
+A unit written as `NULL` in the MIB is shown as no unit.
+
+`F9` shows the MIB info: per source, in merge order, where it was read from (the file, the member of an archive,
+or the cached copy of a download), when that file was modified or downloaded, its version (from the `vdf.dat` next
+to the `pcf.dat`, when there is one), how many entries it has, how many of them it takes over from earlier sources
+(and in which fields they differ), how many a later source replaces, and any warning.
+
+`F5` (refresh the parameter cache) and `Ctrl+R` (reset it) also fetch the MIB again. The status bar shows how
+many PCF entries are loaded and where they came from (`local`, `downloaded`, `cache`, `bundled` or `none`; e.g.
+`bundled+local` for two sources).
+
+Without a MIB the app still works, but shows no parameter info and only MUST's own descriptions. For PLATO,
+must-tui still bundles a copy of its PCF, used when no source is set or none of the sources can be read.
+
 A config file without a `missions` section (the format of must-tui 0.6 and earlier) still works: it uses the
 top-level `data_provider`, or `PLATO` when that is missing. That fallback is deprecated and logs a warning.
 

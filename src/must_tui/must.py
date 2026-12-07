@@ -4,7 +4,6 @@ from collections.abc import Callable, Coroutine
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import datetime
-import importlib.resources
 from pathlib import Path
 import re
 from typing import Any, TypeVar
@@ -43,7 +42,8 @@ PAGE_SIZE): a flight telemetry series should never be silently truncated for a r
 """
 
 _PARAMETER_CATALOG_CACHE: dict[str, dict[str, dict[str, str]]] = {}
-_PCF_CACHE: dict[str, dict] | None = None
+_PCF_CACHE: dict[str, dict[str, dict]] = {}
+"""PCF per mission name, see `_load_pcf_async()`."""
 _T = TypeVar("_T")
 
 
@@ -446,23 +446,29 @@ def reset_parameter_cache(data_provider: str | None = None) -> None:
     reset_parameter_cache_db(data_provider=data_provider)
 
 
-async def _load_pcf_async() -> dict[str, dict]:
-    """Load the bundled PCF data, caching it at module level after the first read."""
+async def _load_pcf_async(profile: MissionProfile | None = None) -> dict[str, dict]:
+    """Load the mission's PCF (see `must_tui.mib_source`), cached per mission at module level after the first read.
 
-    global _PCF_CACHE
-    if _PCF_CACHE is not None:
-        return _PCF_CACHE
+    Without a `profile` (e.g. a context that didn't come from `login()`), the default mission of the config file is
+    used; when that can't be resolved, there is no PCF.
+    """
 
-    from must_tui.mib import read_pcf
+    if profile is None:
+        try:
+            profile = load_profile()
+        except ConfigError as exc:
+            logger.warning(f"No MIB for the description_2 search: {exc}")
+            return {}
 
-    pcf_path = importlib.resources.files("must_tui").joinpath("data/mib/pcf.dat")
-    try:
-        pcf_content = await read_pcf(pcf_path)
-        _PCF_CACHE = pcf_content.get("pcf", {})
-    except Exception as exc:
-        logger.warning(f"Could not load pcf.dat for description_2 search: {exc}")
-        _PCF_CACHE = {}
-    return _PCF_CACHE
+    cached = _PCF_CACHE.get(profile.name)
+    if cached is not None:
+        return cached
+
+    from must_tui.mib_source import load_mib_async
+
+    result = await load_mib_async(profile)
+    _PCF_CACHE[profile.name] = result.pcf
+    return result.pcf
 
 
 async def get_parameter_names_async(
@@ -477,12 +483,12 @@ async def get_parameter_names_async(
     Otherwise the search spans all data providers available in the MUST context.
 
     The search covers the parameter name, description, and the PCF ``description_2`` field
-    from the bundled MIB.
+    from the mission's MIB (see `must_tui.mib_source`).
     """
 
     if use_cache:
         parameters = await load_parameter_cache_async(data_provider=data_provider, ctx=ctx)
-        pcf = await _load_pcf_async()
+        pcf = await _load_pcf_async(ctx.profile if ctx is not None else None)
         try:
             pattern = re.compile(name_pattern, re.IGNORECASE)
         except re.error:
@@ -561,7 +567,7 @@ async def search_parameters_async(
     on individual items (e.g. ``result[0].first_sample``).
     """
 
-    pcf = await _load_pcf_async()
+    pcf = await _load_pcf_async(ctx.profile if ctx is not None else None)
 
     try:
         pattern = re.compile(name_pattern, re.IGNORECASE)
