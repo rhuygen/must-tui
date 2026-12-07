@@ -32,11 +32,13 @@ from must_tui.dialogs import ErrorDialog, HelpDialog, TimeRangeDialog, WarningDi
 from must_tui.matplotlib_bridge import MatplotlibPlotter, can_open_matplotlib_window
 from must_tui.mib import read_pcf
 from must_tui.parameter_cache import get_parameter_cache_updated_at
+from must_tui.profile import MissionProfile, load_profile
 from must_tui.time_range_input import TimeRange, TimeRangeInput, format_datetime, parse_datetime, utc_timestamp
 from must_tui.time_ranges import (
     add_recent_time_range,
     data_range_presets,
     default_time_range,
+    get_time_range_history_path,
     load_recent_time_ranges,
     pan_time_range,
     save_recent_time_ranges,
@@ -757,7 +759,6 @@ class MainScreen(Screen[None]):
 
 class MUSTApp(App[None]):
     CSS_PATH = "must_app.tcss"
-    DATA_PROVIDER = "PLATO"
 
     BINDINGS = [
         # Every binding is a Ctrl-combo or a function key -- none are bare letters, so none are ever consumed
@@ -799,9 +800,31 @@ class MUSTApp(App[None]):
     plot_maximized: var[bool] = var(False)
     """Whether the plot area (plot + its controls) is maximized, hiding the rest of the main screen."""
 
-    def __init__(self, config_file: Path | None = None) -> None:
+    def __init__(
+        self,
+        config_file: Path | None = None,
+        mission: str | None = None,
+        profile: MissionProfile | None = None,
+    ) -> None:
+        """Create the app for one mission.
+
+        Args:
+            config_file: The config file (default `~/.config/must-tui/config.json`).
+            mission: The mission to use from the config file (see `must_tui.profile` for the default).
+            profile: An already resolved mission profile; `config_file` and `mission` are then not used.
+
+        Raises:
+            ConfigError: when the config file is invalid or the mission can't be selected.
+        """
         super().__init__()
         self.config_file = config_file
+        self.profile: MissionProfile = profile or load_profile(config_file, mission)
+        """The mission this app works with: its data provider and credentials."""
+        self.DATA_PROVIDER = self.profile.data_provider
+        """The MUST link data provider of `profile`."""
+        self._time_range_history_path = get_time_range_history_path(
+            mission=None if self.profile.legacy else self.profile.name
+        )
         self.offline_mode = False
         self.must_ctx: MustContext = MustContext()
         self.pars: dict[str, dict] = {}
@@ -822,7 +845,7 @@ class MUSTApp(App[None]):
         self.plot_backend = "textual"
         self._latest_recent_from_navigation = False
         """Whether the first of `recent_time_ranges` was added by pan/zoom (see `_remember_time_range()`)."""
-        self.recent_time_ranges: list[TimeRange] = load_recent_time_ranges()
+        self.recent_time_ranges: list[TimeRange] = load_recent_time_ranges(self._time_range_history_path)
         """Recently applied time ranges, most recent first, persisted in the cache directory (see `time_ranges`)."""
         self.time_range = self.recent_time_ranges[0] if self.recent_time_ranges else default_time_range()
         """Starts as the last range used in a previous session, or the last day up to now the first time."""
@@ -844,7 +867,7 @@ class MUSTApp(App[None]):
     async def _initialize_and_show_main_screen(self) -> None:
         auth_failed = False
         self._set_loading_status("Authenticating with MUST server…")
-        self.must_ctx = await login(config_file=self.config_file)
+        self.must_ctx = await login(profile=self.profile)
         if self.must_ctx.authenticated:
             log.info("MUST context authenticated successfully.")
         else:
@@ -912,7 +935,14 @@ class MUSTApp(App[None]):
 
         state = "online" if self.must_ctx.authenticated else "offline"
         age = format_cache_age(get_parameter_cache_updated_at(data_provider=self.DATA_PROVIDER))
-        status_bar.update(f"{self.DATA_PROVIDER} · {state} · {len(self.options):,} parameters (cache: {age})")
+        status_bar.update(f"{self._mission_label()} · {state} · {len(self.options):,} parameters (cache: {age})")
+
+    def _mission_label(self) -> str:
+        """The data provider, preceded by the mission name when that differs from it (e.g. `ariel: ARIEL_DP`)."""
+
+        if self.profile.name.casefold() == self.DATA_PROVIDER.casefold():
+            return self.DATA_PROVIDER
+        return f"{self.profile.name}: {self.DATA_PROVIDER}"
 
     def _main_screen_active(self) -> bool:
         return isinstance(self.screen, MainScreen)
@@ -1115,7 +1145,7 @@ class MUSTApp(App[None]):
             recent = recent[1:]
         self.recent_time_ranges = add_recent_time_range(recent, time_range)
         self._latest_recent_from_navigation = from_navigation
-        save_recent_time_ranges(self.recent_time_ranges)
+        save_recent_time_ranges(self.recent_time_ranges, self._time_range_history_path)
 
     @on(TimeRangePlotter.Navigate)
     def navigate_time_range(self, event: TimeRangePlotter.Navigate) -> None:

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Missions
+
+- must-tui is no longer tied to PLATO: the config file can describe several missions in a `missions` section, each
+  with its own MUST link data provider and, optionally, its own `base_url`/`username`/`password`.
+- `--mission NAME` (or `MUST_TUI_MISSION`, or `default_mission` in the config) chooses the mission;
+  `MUST_TUI_DATA_PROVIDER` overrides its data provider. The status bar shows the data provider in use.
+- Each mission remembers its own recent time ranges (`~/.cache/must-tui/<mission>/time_ranges.json`).
+- The config file is now looked up in `$XDG_CONFIG_HOME/must-tui/` (default `~/.config/must-tui/`, as before).
+- An invalid config file, or a mission that can't be chosen, stops must-tui with a message instead of a traceback.
+- Deprecated: a config file without `missions` still uses data provider `PLATO` (or its top-level `data_provider`).
+- An empty `MUST_LINK_*` environment variable no longer overrides the value from the config file.
+- `must-tui --init-config` creates the config file by asking for the MUST link URL, credentials and the mission;
+  started in a terminal without a config file (and without `MUST_LINK_BASE_URL`), must-tui offers to do this.
+
 ## [0.6.0] - 2026-12-03
 
 ### Added

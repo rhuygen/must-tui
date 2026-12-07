@@ -20,7 +20,30 @@ Pass `--config` to use a config file at a non-default location:
 must-tui --config /path/to/my-config.json
 ```
 
+Pass `--mission` to choose one of the missions in the config file (see [Missions](#missions)):
+
+```bash
+must-tui --mission ariel
+```
+
 ## Configuration
+
+### Creating the config file
+
+Create the config file by answering a few questions (the MUST link URL, your username and optionally password, and
+the mission's data provider and name):
+
+```bash
+must-tui --init-config                            # the default location, ~/.config/must-tui/config.json
+must-tui --init-config --config /path/to/my-config.json
+```
+
+When must-tui is started in a terminal without a config file and without `MUST_LINK_BASE_URL` set, it offers to
+do this first. An existing file is never overwritten. The file is readable by you only (mode 0600), as it may
+hold your password; leave the password empty to keep it out of the file and set `MUST_LINK_PASSWORD` instead.
+The new file has one mission; add others to its `missions` section by hand (see [Missions](#missions)).
+
+### Precedence
 
 The application reads MUST link connection settings from environment variables
 with precedence over the config file.
@@ -31,7 +54,7 @@ Configuration precedence:
 2. The config file
 
 Only one config file is read: the one given with `--config <path>`, or
-`~/.config/must-tui/config.json` when `--config` is not used. The default file
+`$XDG_CONFIG_HOME/must-tui/config.json` (by default `~/.config/must-tui/config.json`) when `--config` is not used. The default file
 is not consulted as a further fallback when `--config` is given.
 
 Supported environment variables:
@@ -62,6 +85,45 @@ export MUST_LINK_USERNAME="your-username"
 export MUST_LINK_PASSWORD="your-password"
 must-tui
 ```
+
+### Missions
+
+must-tui is not tied to one mission. The config file can describe several missions in a `missions` section; each
+one names the MUST link data provider to use, and can override any of the top-level `base_url`, `username`,
+`password`, `token` and `connect_timeout` (e.g. when a mission uses another MUST link server or account):
+
+```json
+{
+	"base_url": "https://mustlink.example.org",
+	"username": "your-username",
+	"password": "your-password",
+	"default_mission": "plato",
+	"missions": {
+		"plato": {"data_provider": "PLATO"},
+		"ariel": {
+			"data_provider": "ARIEL",
+			"base_url": "https://other-mustlink.example.org",
+			"username": "your-ariel-username",
+			"password": "your-ariel-password"
+		}
+	}
+}
+```
+
+The mission is chosen by, in this order:
+
+1. `--mission NAME`
+2. the environment variable `MUST_TUI_MISSION`
+3. `default_mission` in the config file
+4. the only mission, when exactly one is configured
+
+Otherwise must-tui stops with a message listing the configured missions. The `MUST_LINK_*` environment variables
+still override the credentials of the selected mission, and `MUST_TUI_DATA_PROVIDER` its data provider. One
+must-tui runs for one mission; start a second one in another terminal to look at two missions side by side. The
+status bar shows the data provider in use, and each mission remembers its own recent time ranges.
+
+A config file without a `missions` section (the format of must-tui 0.6 and earlier) still works: it uses the
+top-level `data_provider`, or `PLATO` when that is missing. That fallback is deprecated and logs a warning.
 
 ## Notes
 

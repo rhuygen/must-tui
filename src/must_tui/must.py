@@ -5,8 +5,6 @@ from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import datetime
 import importlib.resources
-import json
-import os
 from pathlib import Path
 import re
 from typing import Any, TypeVar
@@ -16,6 +14,7 @@ import aiohttp
 from egse.log import logging, logger
 from egse.env import bool_env
 from navdict import NavigableDict
+from must_tui.profile import ConfigError, MissionProfile, load_profile
 from must_tui.parameter_cache import load_parameter_cache_rows, reset_parameter_cache_db, store_parameter_cache_rows
 
 # from egse.system import title_to_kebab
@@ -74,36 +73,45 @@ class MustContext:
     token: str = ""
     authenticated: bool = False
     data_providers: list = field(default_factory=list)
+    profile: MissionProfile | None = None
+    """The mission this context logged in for (`None` for a context that never went through `login()`)."""
 
 
-async def login(config_file: Path | None = None):
+async def login(
+    config_file: Path | None = None,
+    mission: str | None = None,
+    profile: MissionProfile | None = None,
+):
     """
-    Login to MUST link with credentials from configuration.
+    Login to MUST link with the credentials of a mission.
 
-    Base URL, username, and password are first read from MUST_LINK_BASE_URL,
-    MUST_LINK_USERNAME, and MUST_LINK_PASSWORD. If unset, values from the
-    config file are used.
+    The mission profile is resolved from the config file (default `~/.config/must-tui/config.json`, see
+    `must_tui.profile`) unless `profile` is given: `mission` selects one of its missions, otherwise
+    `MUST_TUI_MISSION`, the config's `default_mission`, or its only mission is used. The environment variables
+    MUST_LINK_BASE_URL, MUST_LINK_USERNAME and MUST_LINK_PASSWORD override the credentials from the config file.
 
-    If the path of the config file is not provided, it defaults to
-    ~/.config/must-tui/config.json.
+    Never raises: on any failure (also an invalid config file) the returned context has `authenticated=False`
+    and an error is logged.
     """
     context = MustContext()
 
-    config_file = config_file or Path.home() / ".config" / "must-tui" / "config.json"
+    if profile is None:
+        try:
+            profile = load_profile(config_file, mission)
+        except ConfigError as exc:
+            logger.error(f"Cannot log in to MUST link: {exc}")
+            return context
+    context.profile = profile
+    credentials = profile.credentials
 
-    config: dict = {}
-    if config_file.exists():
-        with open(config_file) as config_fd:
-            config = json.load(config_fd)
-
-    context.base_url = os.getenv("MUST_LINK_BASE_URL", config.get("base_url", ""))
+    context.base_url = credentials.get("base_url", "")
     if not context.base_url:
         logger.error("Missing base URL. Set MUST_LINK_BASE_URL or provide base_url in the config file.")
         return context
 
-    connect_timeout = config.get("connect_timeout", 30)
-    username = os.getenv("MUST_LINK_USERNAME", config.get("username"))
-    password = os.getenv("MUST_LINK_PASSWORD", config.get("password"))
+    connect_timeout = credentials.get("connect_timeout", 30)
+    username = credentials.get("username")
+    password = credentials.get("password")
     if not username or not password:
         logger.error(
             "Missing credentials. Set MUST_LINK_USERNAME and MUST_LINK_PASSWORD "
@@ -123,8 +131,8 @@ async def login(config_file: Path | None = None):
                     context.authenticated = True
                     logger.info("Logged in successfully to MUST link.")
                 else:
-                    if "token" in config:
-                        context.token = config["token"]
+                    if credentials.get("token"):
+                        context.token = credentials["token"]
                         context.authenticated = True
                         logger.info("Retrieved token from config file.")
                     else:

@@ -15,7 +15,7 @@ from must_tui.dialogs import ErrorDialog
 
 @pytest.fixture
 def failed_login(monkeypatch):
-    async def fake_login(config_file=None):
+    async def fake_login(**_kwargs):
         return must_app.MustContext()  # authenticated=False, as login() returns on any failure
 
     async def no_catalog_when_offline(*_args, **_kwargs):
