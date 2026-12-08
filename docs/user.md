@@ -26,6 +26,8 @@ Pass `--mission` to choose one of the missions in the config file (see [Missions
 must-tui --mission ariel
 ```
 
+`--list-plugins` prints the installed [plugins](plugins.md) and exits.
+
 ## Configuration
 
 ### Creating the config file
@@ -125,7 +127,9 @@ status bar shows the data provider in use, and each mission remembers its own re
 ### Plugin
 
 A mission can name a plugin with mission-specific behaviour, e.g. `"plugin": "plato"`; see
-[Mission plugins](plugins.md).
+[Mission plugins](plugins.md). When the plugin defines parameter groups, a selector to the right of the Regex checkbox
+limits the parameter list (and the search) to one group. `F10` lists the installed plugins and switches to
+another one for the rest of the session.
 
 ### MIB
 

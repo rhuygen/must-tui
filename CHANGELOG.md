@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A mission can name a plugin (`"plugin": "<name>"` in the config, or `MUST_TUI_PLUGIN`): a package that registers
   in the `must_tui.plugins` entry-point group. A plugin can add MIB source types and set the parameter descriptions
   in the parameter list. See the new "Mission plugins" page.
+- A plugin can define parameter groups (`parameter_groups` hook): a selector next to the search field then limits
+  the parameter list, and the search, to one group.
+- `must-tui --list-plugins` lists the installed plugins; `F10` shows them in the app and switches to another plugin
+  (or none) for the rest of the session, without changing the config file.
+- A built-in, optional plugin, `generic` (`MUST_TUI_PLUGIN=generic`), groups the parameters by PCF category,
+  nature and subsystem, for any mission with a MIB.
 - A plugin that isn't installed or fails shows a warning; must-tui then works as without it. The status bar shows
   the plugin.
 

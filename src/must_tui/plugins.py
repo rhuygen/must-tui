@@ -57,6 +57,10 @@ class MustTuiPlugin(Protocol):
       a parameter's name in the parameter list (and searched), from its MUST metadata (`description`, ...) and its
       PCF fields (`mib_info`, empty when the MIB doesn't have it). `None` keeps must-tui's own choice (the MUST
       description, else the PCF description). Called for every parameter of the catalog, so keep it fast.
+    - `parameter_groups(catalog, mib) -> dict[str, Iterable[str]]` — named groups of parameters (MIB names), offered
+      in a selector above the parameter list, in this order. `catalog` maps the MIB names known to MUST to their
+      metadata, `mib` the loaded PCF (MIB name → fields). Called on a worker thread (it may be slow) after every
+      catalog or MIB (re)load. Names not in the catalog are ignored.
     """
 
     name: str
@@ -105,6 +109,44 @@ def available_plugins() -> list[str]:
     """The names of the installed plugins."""
 
     return sorted({entry_point.name for entry_point in _entry_points()})
+
+
+@dataclass(frozen=True)
+class PluginInfo:
+    """An installed plugin, as its entry point describes it (without importing it)."""
+
+    name: str
+    """The entry point's name: what a mission's `plugin` setting refers to."""
+    entry_point: str
+    """The entry point's value (`module:callable`)."""
+    distribution: str | None
+    """The installed package (`name version`) the entry point comes from, when known."""
+
+
+def installed_plugins() -> list[PluginInfo]:
+    """The installed plugins, sorted by name. Nothing is imported: listing them runs no plugin code."""
+
+    plugins = []
+    for entry_point in _entry_points():
+        distribution = None
+        if entry_point.dist is not None:
+            distribution = f"{entry_point.dist.name} {entry_point.dist.version}"
+        plugins.append(PluginInfo(entry_point.name, entry_point.value, distribution))
+    return sorted(plugins, key=lambda info: (info.name, info.entry_point))
+
+
+def format_plugin_list(plugins: list[PluginInfo], configured: str | None = None) -> str:
+    """The plugin list as printed by `must-tui --list-plugins`; `configured` (a name) is marked."""
+
+    if not plugins:
+        return "No must-tui plugins are installed."
+    width = max(len(info.name) for info in plugins)
+    lines = []
+    for info in plugins:
+        source = info.entry_point + (f" ({info.distribution})" if info.distribution else "")
+        marker = "  ← configured" if info.name == configured else ""
+        lines.append(f"{info.name:<{width}}  {source}{marker}")
+    return "\n".join(lines)
 
 
 def load_plugin(profile: MissionProfile) -> LoadedPlugin | None:
@@ -185,3 +227,32 @@ def activate_plugin(profile: MissionProfile) -> tuple[LoadedPlugin | None, str |
             logger.error(str(exc))
             _ACTIVE[key] = (None, str(exc))
     return _ACTIVE[key]
+
+
+def parameter_groups_from_plugin(
+    plugin: LoadedPlugin,
+    catalog: dict[str, dict],
+    mib: dict[str, dict],
+) -> dict[str, frozenset[str]]:
+    """Call the plugin's `parameter_groups` hook and check its result: `{name: frozenset(MIB names)}`, in its order.
+
+    Invalid entries (a non-string name, members that aren't a collection of strings) are logged and left out; an
+    invalid result as a whole, or a hook that raises, gives no groups.
+    """
+
+    groups = plugin.call("parameter_groups", catalog, mib, default={})
+    if not isinstance(groups, dict):
+        logger.error(f"Plugin {plugin.name}: parameter_groups() must return a dict, not {type(groups).__name__}.")
+        return {}
+    result: dict[str, frozenset[str]] = {}
+    for name, members in groups.items():
+        if not isinstance(name, str) or not name or isinstance(members, (str, bytes)):
+            logger.error(f"Plugin {plugin.name}: ignoring parameter group {name!r}: not a name and a collection.")
+            continue
+        try:
+            names = frozenset(members)
+        except TypeError:
+            logger.error(f"Plugin {plugin.name}: ignoring parameter group {name!r}: its members aren't a collection.")
+            continue
+        result[name] = frozenset(member for member in names if isinstance(member, str))
+    return result

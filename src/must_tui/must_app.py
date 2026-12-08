@@ -1,5 +1,6 @@
 import asyncio
 import bisect
+import dataclasses
 import datetime
 import importlib.resources
 import re
@@ -18,7 +19,7 @@ from textual.notifications import SeverityLevel
 from textual.reactive import var
 from textual.screen import Screen
 from textual.events import MouseScrollDown, MouseScrollUp, MouseDown, MouseUp, MouseMove
-from textual.widgets import Button, Checkbox, DataTable, Footer, Header, Input, OptionList, Static
+from textual.widgets import Button, Checkbox, DataTable, Footer, Header, Input, OptionList, Select, Static
 from textual.widgets.option_list import Option
 from textual_plotext import PlotextPlot as PlotWidget
 # rapidfuzz is not a direct dependency: it is the scoring engine that `thefuzz` (a dependency) is built on.
@@ -32,6 +33,7 @@ from must_tui.dialogs import (
     ErrorDialog,
     HelpDialog,
     MibInfoDialog,
+    PluginDialog,
     TimeRangeDialog,
     WarningDialog,
     YAxisRangeDialog,
@@ -39,7 +41,7 @@ from must_tui.dialogs import (
 from must_tui.matplotlib_bridge import MatplotlibPlotter, can_open_matplotlib_window
 from must_tui.mib_source import MibLoadResult, format_mib_status, load_mib_async, mib_info_markdown
 from must_tui.parameter_cache import get_parameter_cache_updated_at
-from must_tui.plugins import LoadedPlugin, activate_plugin
+from must_tui.plugins import LoadedPlugin, activate_plugin, installed_plugins, parameter_groups_from_plugin
 from must_tui.profile import MissionProfile, load_profile
 from must_tui.time_range_input import TimeRange, TimeRangeInput, format_datetime, parse_datetime, utc_timestamp
 from must_tui.time_ranges import (
@@ -725,6 +727,15 @@ class LoadingScreen(Screen[None]):
             pass
 
 
+class ParameterGroupSelect(Select[str]):
+    """The parameter group selector. Fills itself once mounted: the groups may have arrived before it existed."""
+
+    def on_mount(self) -> None:
+        # Not earlier: `Select.set_options()` needs the Select's own dropdown (`SelectOverlay`), which only exists
+        # once the Select is mounted. Calling it before raised NoMatches in the groups worker.
+        cast(Any, self.app)._update_group_select(self)
+
+
 class MainScreen(Screen[None]):
     def on_mount(self) -> None:
         # `switch_screen()` mounts this screen's children (built from `compose()`) in a deferred task, not
@@ -739,8 +750,13 @@ class MainScreen(Screen[None]):
         with Horizontal(id="input-container"):
             yield Input(placeholder="Search for a match...", id="input-search")
             yield Checkbox(label="Regex", value=True, id="regex-checkbox")
+            group_select = ParameterGroupSelect(
+                [], prompt="All parameters", id="parameter-group", tooltip="Show only the parameters of a group."
+            )
+            group_select.display = False  # until a plugin provides groups
+            yield group_select
         with Horizontal(id="main-container"):
-            yield OptionList(*app.visible_options(app.options), markup=False)
+            yield OptionList(*app.visible_options(app.options), markup=False, id="parameter-list")
             with Vertical():
                 with Horizontal(id="info-container"):
                     yield ParameterInfo()
@@ -788,6 +804,7 @@ class MUSTApp(App[None]):
         Binding("f7", "toggle_points_only", "Toggle lines / points only", show=False),
         Binding("f8", "toggle_notifications", "Mute / unmute notifications (warnings and errors still show)", show=False),
         Binding("f9", "show_mib_info", "MIB info: sources, versions, which source overrides which", show=False),
+        Binding("f10", "show_plugins", "Plugins: the installed ones; switch plugin for this session", show=False),
     ]
 
     MARKERS = {
@@ -839,15 +856,26 @@ class MUSTApp(App[None]):
         self.pars: dict[str, dict] = {}
         self.pars_info: dict = {}
         self.mib: MibLoadResult = MibLoadResult()
+        """The loaded MIB and where it came from; `pars_info` is its PCF."""
         self.plugin: LoadedPlugin | None = None
         """The mission's plugin (see `must_tui.plugins`), once loaded at startup; `None` without one."""
         self._plugin_error: str | None = None
         """Why the configured plugin couldn't be loaded, shown once the main screen is up."""
-        """The loaded MIB and where it came from; `pars_info` is its PCF."""
+        self._configured_plugin: str | None = self.profile.plugin
+        """The plugin from the config (or `MUST_TUI_PLUGIN`); `profile.plugin` follows a switch in the F10 dialog."""
         self.pars_catalog: dict = {}
         self.pars_mapping: dict = {}
         self.pars_descriptions: dict[str, str] = {}
+        self.all_options: list[str] = []
+        """Every parameter's label, sorted; `options` is the part of it in the selected `group`."""
+        self.all_search_fields: list[SearchFields] = []
+        """`search_fields` for `all_options`."""
+        self.parameter_groups: dict[str, frozenset[str]] = {}
+        """Group name → MIB names, from the plugin's `parameter_groups` hook (in its order); empty without groups."""
+        self.group: str | None = None
+        """The selected parameter group; `None` = all parameters."""
         self.options: list[str] = sorted(self.pars_mapping.keys())
+        """The labels in the parameter list: those of the selected group, or all. Search and jump work on these."""
         self.search_fields: list[SearchFields] = []
         self.jump = False
         self._jump_window_start: int | None = None
@@ -983,9 +1011,16 @@ class MUSTApp(App[None]):
         state = "online" if self.must_ctx.authenticated else "offline"
         age = format_cache_age(get_parameter_cache_updated_at(data_provider=self.DATA_PROVIDER))
         status_bar.update(
-            f"{self._mission_label()}{self._plugin_label()} · {state} · {len(self.options):,} parameters"
+            f"{self._mission_label()}{self._plugin_label()} · {state} · {self._parameter_count_label()}"
             f" (cache: {age}) · {format_mib_status(self.mib)}"
         )
+
+    def _parameter_count_label(self) -> str:
+        """`"70,000 parameters"`, or `"753 of 70,000 parameters in <group>"` with a group selected."""
+
+        if self.group is None:
+            return f"{len(self.options):,} parameters"
+        return f"{len(self.options):,} of {len(self.all_options):,} parameters in {self.group}"
 
     def _plugin_label(self) -> str:
         """`" · plugin: <name>"` for a loaded plugin, `"... (not loaded)"` for one that failed, else empty."""
@@ -1013,7 +1048,7 @@ class MUSTApp(App[None]):
 
         try:
             search_input = self.screen.query_one("#input-search", Input)
-            option_list = self.screen.query_one(OptionList)
+            option_list = self.screen.query_one("#parameter-list", OptionList)
         except NoMatches:
             return None
 
@@ -1048,8 +1083,25 @@ class MUSTApp(App[None]):
                 label = f"{label} ({mib_name})"
             self.pars_mapping[label] = mib_name
 
-        self.options = sorted(self.pars_mapping.keys())
-        self.search_fields = [self._option_search_fields(opt) for opt in self.options]
+        self.all_options = sorted(self.pars_mapping.keys())
+        self.all_search_fields = [self._option_search_fields(opt) for opt in self.all_options]
+        self._apply_group_filter()
+        if self.plugin is not None and self.plugin.has_hook("parameter_groups"):
+            self.update_parameter_groups()
+
+    def _apply_group_filter(self) -> None:
+        """Set `options`/`search_fields` to the selected group's part of all parameters, and refill the list."""
+
+        members = self.parameter_groups.get(self.group) if self.group is not None else None
+        if members is None:
+            self.options = self.all_options
+            self.search_fields = self.all_search_fields
+        else:
+            indices = [
+                index for index, label in enumerate(self.all_options) if self.pars_mapping.get(label) in members
+            ]
+            self.options = [self.all_options[index] for index in indices]
+            self.search_fields = [self.all_search_fields[index] for index in indices]
         self._jump_window_start = None
         self._current_matches = self.options
         controls = self._get_main_controls()
@@ -1060,6 +1112,60 @@ class MUSTApp(App[None]):
             else:
                 self.update_search()
         self._update_status_bar()
+
+    @work(exclusive=True, group="parameter-groups")
+    async def update_parameter_groups(self) -> None:
+        """Ask the plugin for its parameter groups (on a thread: it may be slow), then update the group selector."""
+
+        if self.plugin is None:
+            return
+        plugin, catalog, mib = self.plugin, self.pars_catalog, self.pars_info
+        groups = await asyncio.to_thread(parameter_groups_from_plugin, plugin, catalog, mib)
+        if plugin is not self.plugin or catalog is not self.pars_catalog or mib is not self.pars_info:
+            return  # the plugin, catalog or MIB changed meanwhile: a newer run of this worker (if any) follows
+        self._set_parameter_groups(groups)
+
+    def _set_parameter_groups(self, groups: dict[str, frozenset[str]]) -> None:
+        """Use `groups` (name → MIB names): update the selector, and keep the selected group if it still exists."""
+
+        self.parameter_groups = groups
+        if self.group is not None and self.group not in groups:
+            self.notify(f"Parameter group '{self.group}' no longer exists: showing all parameters.", title="Groups")
+            self.group = None
+        self._update_group_select()
+        self._apply_group_filter()
+
+    def _update_group_select(self, select: Select | None = None) -> None:
+        """Fill the group selector from `parameter_groups`; hide it without groups.
+
+        `select` is only passed by `ParameterGroupSelect.on_mount()`: there, `set_options()` already works, but
+        `is_mounted` is still False. Otherwise, a selector that isn't mounted yet is skipped (it fills itself).
+        """
+
+        if select is None:
+            if not self._main_screen_active():
+                return
+            try:
+                select = self.screen.query_one("#parameter-group", Select)
+            except NoMatches:
+                return
+            if not select.is_mounted:
+                return
+        catalog_names = set(self.pars_catalog)
+        select.display = bool(self.parameter_groups)
+        select.set_options(
+            (f"{name} ({len(members & catalog_names):,})", name) for name, members in self.parameter_groups.items()
+        )
+        if self.group is not None:
+            select.value = self.group
+
+    @on(Select.Changed, "#parameter-group")
+    def select_parameter_group(self, event: Select.Changed) -> None:
+        group = event.value if isinstance(event.value, str) else None
+        if group == self.group:
+            return
+        self.group = group
+        self._apply_group_filter()
 
     @staticmethod
     def visible_options(matches: list[str]) -> list[str | Option]:
@@ -1571,6 +1677,46 @@ class MUSTApp(App[None]):
 
     def action_show_mib_info(self) -> None:
         self.push_screen(MibInfoDialog(mib_info_markdown(self.profile, self.mib)))
+
+    def action_show_plugins(self) -> None:
+        self.choose_plugin()
+
+    @work(exclusive=True, group="plugin-dialog")
+    async def choose_plugin(self) -> None:
+        """Show the installed plugins (F10) and switch to the one picked, for this session."""
+
+        if not self._main_screen_active():
+            return
+        plugins = await asyncio.to_thread(installed_plugins)
+        active = self.profile.plugin if self.plugin is not None else None
+        result = await self.push_screen_wait(
+            PluginDialog(plugins, active, self.profile.name, self._configured_plugin, self._plugin_error)
+        )
+        if result is None or (result or None) == active:
+            return
+        await self.switch_plugin(result or None)
+
+    async def switch_plugin(self, name: str | None) -> bool:
+        """Make plugin `name` (an entry-point name; `None` = no plugin) the active one until must-tui stops.
+
+        On success, the parameter descriptions and groups are rebuilt and the group selector goes back to all
+        parameters. When the plugin can't be loaded, the current one stays and the error is shown.
+        """
+
+        profile = dataclasses.replace(self.profile, plugin=name)
+        plugin, error = await asyncio.to_thread(activate_plugin, profile) if name else (None, None)
+        if error:
+            self.notify(error, title="Plugin", severity="error")
+            return False
+        self.profile = profile
+        self.plugin, self._plugin_error = plugin, None
+        self.group = None
+        self.parameter_groups = {}
+        self._update_group_select()
+        self._apply_parameter_catalog(self.pars_catalog)  # descriptions, groups, status bar
+        active = f"Plugin {plugin.name} is" if plugin is not None else "No plugin is"
+        self.notify(f"{active} active until must-tui stops.", title="Plugin")
+        return True
 
     def action_toggle_jump(self) -> None:
         controls = self._get_main_controls()

@@ -288,3 +288,297 @@ def test_app_without_a_plugin_shows_none(monkeypatch, install):
         assert "plugin" not in status
 
     _run_app(monkeypatch, profile(None), check)
+
+
+# --- parameter groups ---------------------------------------------------------------------------------------------
+
+GROUPS_PLUGIN = """
+    class Plugin:
+        name = "Groups"
+
+        def parameter_groups(self, catalog, mib):
+            return {
+                "Ones": [name for name in catalog if name.endswith("1")],
+                "Twos": {"XYZ00002", "NOT_IN_CATALOG"},
+                "Empty": [],
+            }
+
+
+    def create_plugin(context):
+        return Plugin()
+"""
+
+
+def test_parameter_groups_from_plugin_keeps_order_and_drops_invalid_entries(install):
+    install(
+        "demo",
+        """
+        class P:
+            def parameter_groups(self, catalog, mib):
+                return {"B": ["x", 3], "A": ("y",), 5: ["z"], "S": "not a collection", "N": None}
+
+
+        def create_plugin(context):
+            return P()
+        """,
+    )
+    groups = plugins.parameter_groups_from_plugin(load_plugin(profile()), {}, {})
+    assert list(groups) == ["B", "A"]
+    assert groups == {"B": frozenset({"x"}), "A": frozenset({"y"})}
+
+
+def test_parameter_groups_without_the_hook_or_with_a_bad_result_are_empty(install):
+    source = "class P:\n    def parameter_groups(self, c, m):\n        return []\n\ncreate_plugin = lambda c: P()\n"
+    install("demo", source)
+    assert plugins.parameter_groups_from_plugin(load_plugin(profile()), {}, {}) == {}
+
+
+def _run_app_with_groups(monkeypatch, prof, check, catalog=None):
+    from textual.widgets import OptionList, Select, Static
+
+    import must_tui.must_app as must_app
+
+    catalog = catalog or {f"XYZ0000{i}": {"description": f"par {i}"} for i in range(1, 4)}
+
+    async def fake_login(**_kwargs):
+        return must_app.MustContext(base_url="http://x", token="t", authenticated=True)
+
+    async def fake_load_catalog(data_provider, ctx, force_refresh=False):
+        return catalog
+
+    fresh = datetime.datetime.now(datetime.timezone.utc)
+    monkeypatch.setattr(must_app, "login", fake_login)
+    monkeypatch.setattr(must_app, "load_parameter_catalog_async", fake_load_catalog)
+    monkeypatch.setattr(must_app, "get_parameter_cache_updated_at", lambda data_provider=None: fresh)
+
+    async def main():
+        app = must_app.MUSTApp(profile=prof)
+        async with app.run_test(size=(160, 40)) as pilot:
+            while not isinstance(app.screen, must_app.MainScreen):
+                await pilot.pause(0.05)
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+            def status():
+                return str(app.screen.query_one("#status-bar", Static)._Static__content)
+
+            def shown():
+                option_list = app.screen.query_one(OptionList)
+                return [str(option_list.get_option_at_index(i).prompt) for i in range(option_list.option_count)]
+
+            await check(app, pilot, app.screen.query_one("#parameter-group", Select), shown, status)
+
+    asyncio.run(main())
+
+
+def test_group_selector_filters_the_parameter_list(monkeypatch, install):
+    install("demo", GROUPS_PLUGIN)
+
+    async def check(app, pilot, select, shown, status):
+        assert select.display
+        assert [str(prompt) for prompt, _value in select._options[1:]] == ["Ones (1)", "Twos (1)", "Empty (0)"]
+        assert len(shown()) == 3 and "3 parameters" in status()
+
+        select.value = "Twos"
+        await pilot.pause()
+        assert app.group == "Twos"
+        assert shown() == ["XYZ00002 [par 2]"]
+        assert "1 of 3 parameters in Twos" in status()
+
+        select.clear()
+        await pilot.pause()
+        assert app.group is None
+        assert len(shown()) == 3
+
+    _run_app_with_groups(monkeypatch, profile(), check)
+
+
+def test_search_works_within_the_selected_group(monkeypatch, install):
+    from textual.widgets import Input
+
+    install("demo", GROUPS_PLUGIN)
+    catalog = {name: {"description": "temperature"} for name in ("XYZ00001", "XYZ00011", "XYZ00002")}
+
+    async def check(app, pilot, select, shown, _status):
+        select.value = "Ones"
+        await pilot.pause()
+        assert sorted(shown()) == ["XYZ00001 [temperature]", "XYZ00011 [temperature]"]
+
+        async def search(text, expected):
+            app.screen.query_one("#input-search", Input).value = text
+            for _ in range(100):  # the search is debounced and runs in a worker
+                await pilot.pause(0.05)
+                if sorted(shown()) == expected:
+                    break
+            assert sorted(shown()) == expected
+
+        await search("temp", ["XYZ00001 [temperature]", "XYZ00011 [temperature]"])  # not XYZ00002
+        await search("00011", ["XYZ00011 [temperature]"])
+        await search("0000", ["XYZ00001 [temperature]"])  # XYZ00002 would match too, but isn't in the group
+
+    _run_app_with_groups(monkeypatch, profile(), check, catalog)
+
+
+def test_group_selector_dropdown_is_not_styled_as_the_parameter_list(monkeypatch, install):
+    """The dropdown (a SelectOverlay) is an OptionList too: a type rule for the parameter list shrank it to 7×2."""
+
+    from textual.widgets import OptionList
+
+    install("demo", GROUPS_PLUGIN)
+
+    async def check(app, pilot, select, _shown, _status):
+        select.focus()
+        await pilot.press("enter")
+        await pilot.pause()
+        overlay = select.query_one("SelectOverlay")
+        assert select.expanded
+        assert overlay.region.width == select.region.width
+        assert overlay.region.height >= 4  # three groups + "All parameters" (+ its border)
+        assert app.screen.query_one("#parameter-list", OptionList).region.width > 0
+
+    _run_app_with_groups(monkeypatch, profile(), check)
+
+
+def test_group_selector_is_hidden_without_groups(monkeypatch, install):
+    install("demo", SIMPLE_PLUGIN)  # a plugin without the parameter_groups hook
+
+    async def check(app, _pilot, select, shown, _status):
+        assert not select.display
+        assert app.parameter_groups == {}
+        assert len(shown()) == 3
+
+    _run_app_with_groups(monkeypatch, profile(), check)
+
+
+def test_a_selected_group_that_disappears_falls_back_to_all(monkeypatch, install):
+    install("demo", GROUPS_PLUGIN)
+
+    async def check(app, pilot, select, shown, _status):
+        notifications = []
+        app.notify = lambda message, **kwargs: notifications.append(message)
+        select.value = "Ones"
+        await pilot.pause()
+        assert len(shown()) == 1
+
+        app._set_parameter_groups({"Other": frozenset({"XYZ00003"})})
+        await pilot.pause()
+        assert app.group is None
+        assert len(shown()) == 3
+        assert any("'Ones' no longer exists" in message for message in notifications)
+
+    _run_app_with_groups(monkeypatch, profile(), check)
+
+
+def test_groups_are_recomputed_after_a_catalog_refresh_and_the_selection_kept(monkeypatch, install):
+    install("demo", GROUPS_PLUGIN)
+
+    async def check(app, pilot, select, shown, _status):
+        select.value = "Ones"
+        await pilot.pause()
+        app._apply_parameter_catalog({**app.pars_catalog, "XYZ00021": {"description": "new"}})
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert app.group == "Ones"
+        assert sorted(shown()) == ["XYZ00001 [par 1]", "XYZ00021 [new]"]
+        assert select.value == "Ones"
+
+    _run_app_with_groups(monkeypatch, profile(), check)
+
+
+# --- listing and switching plugins --------------------------------------------------------------------------------
+
+
+def test_installed_plugins_lists_entry_points_without_importing_them(install):
+    install("zeta", "raise ImportError('must not be imported')\n")
+    install("alpha", SIMPLE_PLUGIN)
+    infos = plugins.installed_plugins()
+    assert [info.name for info in infos] == ["alpha", "zeta"]
+    assert infos[0].entry_point.endswith(":create_plugin") and infos[0].distribution is None
+
+    text = plugins.format_plugin_list(infos, configured="zeta")
+    assert text.splitlines()[0].startswith("alpha  plugin_alpha_")
+    assert text.splitlines()[1].endswith("← configured")
+    assert plugins.format_plugin_list([]) == "No must-tui plugins are installed."
+
+
+def test_list_plugins_marks_the_configured_plugin_and_reports_a_missing_one(monkeypatch, install):
+    from must_tui.__main__ import list_plugins
+
+    install("groups", GROUPS_PLUGIN)
+    lines = []
+    monkeypatch.setenv("MUST_TUI_PLUGIN", "groups")
+    assert list_plugins(None, None, print_fn=lines.append) == 0
+    assert lines[0].endswith("← configured")
+
+    lines.clear()
+    monkeypatch.setenv("MUST_TUI_PLUGIN", "missing")
+    list_plugins(None, None, print_fn=lines.append)
+    assert "← configured" not in lines[0]
+    assert lines[1] == "The plugin 'missing' of mission 'plato' is not installed."
+
+
+def test_plugin_dialog_switches_the_plugin_for_the_session(monkeypatch, install):
+    from textual.widgets import OptionList
+
+    from must_tui.dialogs import PluginDialog
+
+    install("demo", SIMPLE_PLUGIN)
+    install("groups", GROUPS_PLUGIN)
+
+    async def check(app, pilot, select, shown, status):
+        notifications = []
+        app.notify = lambda message, **kwargs: notifications.append(message)
+        assert "XYZ00001 [demo XYZ00001]" in shown() and not select.display
+
+        await pilot.press("f10")
+        await pilot.pause()
+        assert isinstance(app.screen, PluginDialog)
+        options = app.screen.query_one("#opt-plugins", OptionList)
+        assert [options.get_option_at_index(i).id for i in range(options.option_count)] == [
+            "no-plugin",
+            "plugin-demo",
+            "plugin-groups",
+        ]
+        assert options.highlighted == 1  # the active plugin
+        await pilot.press("down", "enter")
+        for _ in range(100):
+            await pilot.pause(0.02)
+            if app.parameter_groups:
+                break
+
+        assert app.plugin is not None and app.plugin.name == "Groups"
+        assert app.profile.plugin == "groups" and app._configured_plugin == "demo"
+        assert "XYZ00001 [par 1]" in shown()  # the descriptions of the previous plugin are gone
+        assert select.display and list(app.parameter_groups) == ["Ones", "Twos", "Empty"]
+        assert "plugin: Groups" in status()
+        assert "Plugin Groups is active until must-tui stops." in notifications
+
+        select.value = "Ones"
+        await pilot.pause()
+        await pilot.press("f10")
+        await pilot.pause()
+        assert app.screen.query_one("#opt-plugins", OptionList).highlighted == 2
+        await pilot.press("home", "enter")  # No plugin
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert app.plugin is None and app.profile.plugin is None
+        assert app.group is None and app.parameter_groups == {} and not select.display
+        assert len(shown()) == 3 and "plugin:" not in status()
+
+    _run_app_with_groups(monkeypatch, profile(), check)
+
+
+def test_switching_to_a_plugin_that_fails_keeps_the_current_one(monkeypatch, install):
+    install("demo", SIMPLE_PLUGIN)
+    install("broken", "def create_plugin(context):\n    raise RuntimeError('boom')\n")
+
+    async def check(app, _pilot, _select, shown, _status):
+        notifications = []
+        app.notify = lambda message, **kwargs: notifications.append((message, kwargs.get("severity")))
+        assert await app.switch_plugin("broken") is False
+        assert app.plugin is not None and app.profile.plugin == "demo"
+        assert "XYZ00001 [demo XYZ00001]" in shown()
+        assert any("boom" in message and severity == "error" for message, severity in notifications)
+
+    _run_app_with_groups(monkeypatch, profile(), check)
