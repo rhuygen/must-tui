@@ -29,6 +29,9 @@ A mission (or, in a legacy config, the top level) can name where its MIB comes f
 several, the last one wins). `MUST_TUI_MIB_SOURCE` (sources separated by `;`) replaces them. See
 `must_tui.mib_source` for the supported sources.
 
+A mission can name a plugin, `"plugin": "<name>"`, with mission-specific behaviour (see `must_tui.plugins`);
+`MUST_TUI_PLUGIN` overrides it (empty: no plugin).
+
 A config without a `missions` section (the format before mission profiles) still works for now: it gives one
 mission whose data provider is the top-level `data_provider`, or `PLATO` (deprecated) when that is missing too.
 """
@@ -100,6 +103,8 @@ class MissionProfile:
     mib_sources: tuple[MibSourceSpec, ...] = ()
     """Where the mission's MIB comes from (see `must_tui.mib_source`), merged in this order: for a parameter in
     several sources, the last one wins. Empty = not configured."""
+    plugin: str | None = None
+    """The name of the mission's plugin (an entry point in the `must_tui.plugins` group, see `must_tui.plugins`)."""
 
 
 def default_config_file() -> Path:
@@ -216,6 +221,19 @@ def _resolve_mib(mib: Any, where: str) -> dict[str, Any]:
     return {"mib_sources": tuple(_resolve_mib_source(item, where) for item in items)}
 
 
+def _resolve_plugin(plugin: Any, where: str) -> str | None:
+    """The plugin name from the config (`MUST_TUI_PLUGIN` overrides it; set to an empty value it means none)."""
+
+    env_plugin = os.getenv("MUST_TUI_PLUGIN")
+    if env_plugin is not None:
+        return env_plugin.strip() or None
+    if plugin is None:
+        return None
+    if not isinstance(plugin, str):
+        raise ConfigError(f"'plugin' of {where} must be the name of a plugin.")
+    return plugin.strip() or None
+
+
 def profile_from_config(config: dict[str, Any], mission: str | None = None) -> MissionProfile:
     """Resolve the mission profile from an already-read config (see the module docstring for the rules)."""
 
@@ -234,6 +252,7 @@ def profile_from_config(config: dict[str, Any], mission: str | None = None) -> M
             data_provider=str(data_provider),
             credentials=_resolve_credentials(config),
             legacy=True,
+            plugin=_resolve_plugin(config.get("plugin"), "the config file"),
             **_resolve_mib(config.get("mib"), "the config file"),
         )
 
@@ -257,6 +276,7 @@ def profile_from_config(config: dict[str, Any], mission: str | None = None) -> M
         name=name,
         data_provider=str(data_provider),
         credentials=_resolve_credentials(config, entry),
+        plugin=_resolve_plugin(entry.get("plugin"), f"mission '{name}'"),
         **_resolve_mib(entry.get("mib"), f"mission '{name}'"),
     )
 

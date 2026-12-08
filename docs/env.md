@@ -11,6 +11,7 @@ must-tui uses the following environment variables:
 - `MUST_LINK_PASSWORD`: Password used for authentication.
 - `MUST_TUI_MISSION`: The mission to use from the config file's `missions` (like `--mission`).
 - `MUST_TUI_DATA_PROVIDER`: Overrides the MUST link data provider of the selected mission.
+- `MUST_TUI_PLUGIN`: Overrides the selected mission's plugin; empty for no plugin (see [Mission plugins](plugins.md)).
 - `MUST_TUI_MIB_SOURCE`: Replaces where the selected mission's MIB comes from; several sources are separated by `;`
   (see [MIB](user.md#mib)).
 - `VERBOSE_DEBUG`: Optional debug toggle (`1` enables verbose debug logs).

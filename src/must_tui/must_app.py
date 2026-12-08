@@ -39,6 +39,7 @@ from must_tui.dialogs import (
 from must_tui.matplotlib_bridge import MatplotlibPlotter, can_open_matplotlib_window
 from must_tui.mib_source import MibLoadResult, format_mib_status, load_mib_async, mib_info_markdown
 from must_tui.parameter_cache import get_parameter_cache_updated_at
+from must_tui.plugins import LoadedPlugin, activate_plugin
 from must_tui.profile import MissionProfile, load_profile
 from must_tui.time_range_input import TimeRange, TimeRangeInput, format_datetime, parse_datetime, utc_timestamp
 from must_tui.time_ranges import (
@@ -838,6 +839,10 @@ class MUSTApp(App[None]):
         self.pars: dict[str, dict] = {}
         self.pars_info: dict = {}
         self.mib: MibLoadResult = MibLoadResult()
+        self.plugin: LoadedPlugin | None = None
+        """The mission's plugin (see `must_tui.plugins`), once loaded at startup; `None` without one."""
+        self._plugin_error: str | None = None
+        """Why the configured plugin couldn't be loaded, shown once the main screen is up."""
         """The loaded MIB and where it came from; `pars_info` is its PCF."""
         self.pars_catalog: dict = {}
         self.pars_mapping: dict = {}
@@ -887,6 +892,12 @@ class MUSTApp(App[None]):
             self.must_ctx = MustContext()
             self._set_loading_status("Continuing without WebMUST connection…")
 
+        # Before the MIB: a plugin can add MIB source types.
+        if self.profile.plugin:
+            self._set_loading_status(f"Loading plugin {self.profile.plugin}…")
+            # Importing the plugin's package can take a while: don't block the event loop.
+            self.plugin, self._plugin_error = await asyncio.to_thread(activate_plugin, self.profile)
+
         self._set_loading_status("Loading MIB parameter info…")
         # A stale cached copy is used as is, and refreshed in the background once the main screen shows.
         self._apply_mib(await load_mib_async(self.profile, allow_stale=True))
@@ -919,6 +930,8 @@ class MUSTApp(App[None]):
             if should_abort:
                 return
 
+        if self._plugin_error:
+            self.notify(self._plugin_error, title="Plugin", severity="warning")
         if self.mib.warning:
             self.notify(self.mib.warning, title="MIB", severity="warning")
         if self.mib.stale:
@@ -970,9 +983,18 @@ class MUSTApp(App[None]):
         state = "online" if self.must_ctx.authenticated else "offline"
         age = format_cache_age(get_parameter_cache_updated_at(data_provider=self.DATA_PROVIDER))
         status_bar.update(
-            f"{self._mission_label()} · {state} · {len(self.options):,} parameters (cache: {age})"
-            f" · {format_mib_status(self.mib)}"
+            f"{self._mission_label()}{self._plugin_label()} · {state} · {len(self.options):,} parameters"
+            f" (cache: {age}) · {format_mib_status(self.mib)}"
         )
+
+    def _plugin_label(self) -> str:
+        """`" · plugin: <name>"` for a loaded plugin, `"... (not loaded)"` for one that failed, else empty."""
+
+        if self.plugin is not None:
+            return f" · plugin: {self.plugin.name}"
+        if self._plugin_error:
+            return f" · plugin: {self.profile.plugin} (not loaded)"
+        return ""
 
     def _mission_label(self) -> str:
         """The data provider, preceded by the mission name when that differs from it (e.g. `ariel: ARIEL_DP`)."""
@@ -1001,6 +1023,7 @@ class MUSTApp(App[None]):
         self.pars_catalog = catalog
         self.pars_mapping = {}
         self.pars_descriptions = {}
+        plugin = self.plugin if self.plugin is not None and self.plugin.has_hook("parameter_description") else None
 
         for mib_name, metadata in sorted(catalog.items()):
             must_description = (metadata.get("description") or "").strip()
@@ -1012,6 +1035,10 @@ class MUSTApp(App[None]):
             description = must_description
             if not description or description.casefold() == mib_name.casefold():
                 description = pcf_description or pcf_description_2
+            if plugin is not None:
+                plugin_description = plugin.call("parameter_description", mib_name, metadata, mib_info)
+                if isinstance(plugin_description, str) and plugin_description.strip():
+                    description = plugin_description.strip()
             if not description:
                 description = "no description"
             self.pars_descriptions[mib_name] = description

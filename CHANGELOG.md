@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Plugins
+
+- A mission can name a plugin (`"plugin": "<name>"` in the config, or `MUST_TUI_PLUGIN`): a package that registers
+  in the `must_tui.plugins` entry-point group. A plugin can add MIB source types and set the parameter descriptions
+  in the parameter list. See the new "Mission plugins" page.
+- A plugin that isn't installed or fails shows a warning; must-tui then works as without it. The status bar shows
+  the plugin.
+
 ### MIB
 
 - Each mission can name where its MIB comes from (`mib.source` in the config, or `MUST_TUI_MIB_SOURCE`): a local

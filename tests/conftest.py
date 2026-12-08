@@ -26,6 +26,8 @@ def _isolated_config(tmp_path, monkeypatch):
     for name in (
         "MUST_TUI_MISSION",
         "MUST_TUI_DATA_PROVIDER",
+        "MUST_TUI_MIB_SOURCE",
+        "MUST_TUI_PLUGIN",
         "MUST_LINK_BASE_URL",
         "MUST_LINK_USERNAME",
         "MUST_LINK_PASSWORD",
@@ -49,3 +51,14 @@ def _local_timezone_is_not_utc(monkeypatch):
     yield
     monkeypatch.undo()
     time.tzset()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_plugin_state(monkeypatch):
+    """Forget loaded plugins and plugin-registered MIB fetchers between tests (both are module-level state)."""
+
+    import must_tui.mib_source as mib_source
+    import must_tui.plugins as plugins
+
+    monkeypatch.setattr(plugins, "_ACTIVE", {})
+    monkeypatch.setattr(mib_source, "_FETCHERS", dict(mib_source._FETCHERS))

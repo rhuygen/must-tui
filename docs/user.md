@@ -122,6 +122,11 @@ still override the credentials of the selected mission, and `MUST_TUI_DATA_PROVI
 must-tui runs for one mission; start a second one in another terminal to look at two missions side by side. The
 status bar shows the data provider in use, and each mission remembers its own recent time ranges.
 
+### Plugin
+
+A mission can name a plugin with mission-specific behaviour, e.g. `"plugin": "plato"`; see
+[Mission plugins](plugins.md).
+
 ### MIB
 
 The parameter info panel and the descriptions in the parameter list come from the mission's MIB (its PCF file,

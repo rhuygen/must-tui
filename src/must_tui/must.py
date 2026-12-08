@@ -465,7 +465,9 @@ async def _load_pcf_async(profile: MissionProfile | None = None) -> dict[str, di
         return cached
 
     from must_tui.mib_source import load_mib_async
+    from must_tui.plugins import activate_plugin
 
+    activate_plugin(profile)  # it may add MIB source types; a plugin that fails to load is logged, not raised
     result = await load_mib_async(profile)
     _PCF_CACHE[profile.name] = result.pcf
     return result.pcf
