@@ -50,3 +50,45 @@ def test_a_mission_plugin_can_extend_the_generic_groups():
 
     groups = MissionPlugin(None).parameter_groups({"NC01": {}, "A1": {}}, {"A1": {"categ": "N", "subsys": "S1"}})
     assert groups == {"Cameras": ["NC01"], "Not in the MIB": ["NC01"], "Numeric": ["A1"], "Subsystem S1": ["A1"]}
+
+
+class FakeContext:
+    def __init__(self, selected=None, mib=None, groups=None, catalog=None, group=None):
+        self.selected_parameter, self.mib, self.groups = selected, mib or {}, groups or {}
+        self.catalog, self.group = catalog or {}, group
+        self.notifications, self.selected_groups, self.markdown = [], [], []
+
+    def notify(self, message, severity="information", title=None):
+        self.notifications.append((message, severity))
+
+    def select_group(self, name):
+        self.selected_groups.append(name)
+
+    def show_markdown(self, title, markdown):
+        self.markdown.append((title, markdown))
+
+
+def test_generic_plugin_commands():
+    commands = {command["id"]: command for command in GenericPlugin().commands()}
+    assert commands["subsystem-group"]["key"] == "ctrl+g" and "key" not in commands["group-summary"]
+
+    select = commands["subsystem-group"]["run"]
+    context = FakeContext()
+    select(context)
+    assert context.notifications == [("Pick a parameter first.", "warning")]
+    context = FakeContext("A1", {"A1": {"subsys": ""}})
+    select(context)
+    assert context.notifications == [("A1 has no subsystem in the MIB.", "warning")] and not context.selected_groups
+    context = FakeContext("A1", {"A1": {"subsys": "S2"}})
+    select(context)
+    assert context.selected_groups == ["Subsystem S2"]
+
+    summary = commands["group-summary"]["run"]
+    context = FakeContext()
+    summary(context)
+    assert context.notifications == [("There are no parameter groups (yet).", "warning")]
+    context = FakeContext(groups={"Numeric": frozenset({"A1", "Z9"})}, catalog={"A1": {}, "A2": {}}, group="Numeric")
+    summary(context)
+    title, markdown = context.markdown[0]
+    assert title == "Parameter groups"
+    assert markdown.startswith("2 parameters; showing: Numeric.") and "| Numeric | 1 |" in markdown

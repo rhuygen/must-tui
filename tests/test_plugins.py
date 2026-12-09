@@ -582,3 +582,212 @@ def test_switching_to_a_plugin_that_fails_keeps_the_current_one(monkeypatch, ins
         assert any("boom" in message and severity == "error" for message, severity in notifications)
 
     _run_app_with_groups(monkeypatch, profile(), check)
+
+
+# --- plugin commands ----------------------------------------------------------------------------------------------
+
+COMMANDS_PLUGIN = """
+    import threading
+
+
+    class Command:  # a command can be an object with attributes, too
+        id = "obj"
+        title = "Object command"
+        help = ""
+        key = None
+
+        @staticmethod
+        def run(context):
+            context.notify("object ran")
+
+
+    class Plugin:
+        name = "Cmds"
+        calls = []
+
+        def parameter_groups(self, catalog, mib):
+            return {"Ones": [name for name in catalog if name.endswith("1")], "Twos": ["XYZ00002"]}
+
+        def commands(self):
+            return [
+                {"id": "ones", "title": "Select Ones", "help": "Only the ones.", "key": "ctrl+g", "run": self.ones},
+                {"id": "async", "title": "Async command", "key": "f11", "run": self.async_run},
+                {"id": "fails", "title": "Failing command", "key": "ctrl+t", "run": self.fails},
+                {"id": "taken", "title": "Wants Ctrl+Q", "key": "ctrl+q", "run": self.ones},
+                {"id": "bad id'", "title": "Bad id", "run": self.ones},
+                Command(),
+                {"id": "dialog-first", "title": "Dialog then group", "run": self.dialog_then_group},
+            ]
+
+        def dialog_then_group(self, context):
+            context.show_markdown("Title", "text")
+            context.select_group("Twos")
+
+        def ones(self, context):
+            Plugin.calls.append(("ones", threading.current_thread() is threading.main_thread(), context.group))
+            context.select_group("Ones")
+            context.notify(f"selected={context.selected_parameter} plotted={context.plotted_parameters}")
+
+        async def async_run(self, context):
+            Plugin.calls.append(("async", threading.current_thread() is threading.main_thread(), context.group))
+            context.select_group(None)
+
+        def fails(self, context):
+            context.select_group("No such group")
+
+
+    def create_plugin(context):
+        return Plugin()
+"""
+
+
+def test_commands_from_plugin_checks_each_command(install):
+    install("cmds", COMMANDS_PLUGIN)
+    commands = plugins.commands_from_plugin(load_plugin(profile("cmds")))
+    assert [command.id for command in commands] == ["ones", "async", "fails", "taken", "obj", "dialog-first"]
+    assert commands[0].title == "Select Ones" and commands[0].help == "Only the ones." and commands[0].key == "ctrl+g"
+    assert commands[4].key is None and commands[4].title == "Object command"
+
+
+def test_check_command_keys_drops_invalid_reserved_and_duplicate_keys():
+    def command(command_id, key):
+        return plugins.PluginCommand(command_id, command_id.title(), print, key=key)
+
+    commands, warnings = plugins.check_command_keys(
+        [command("a", "ctrl+g"), command("b", "g"), command("c", "ctrl+q"), command("d", "ctrl+g"),
+         command("e", "ctrl+i"), command("f", "f12"), command("g", None)],
+        reserved={"ctrl+q"},
+        plugin_name="demo",
+    )
+    assert [c.key for c in commands] == ["ctrl+g", None, None, None, None, "f12", None]
+    assert len(warnings) == 4
+    assert "only Ctrl+letter and function keys" in warnings[0] and "already in use" in warnings[1]
+
+
+def test_plugin_commands_run_from_their_keys_and_the_palette(monkeypatch, install):
+    from textual.widgets import OptionList
+
+    import must_tui.must_app as must_app
+    from must_tui.must_app import MainScreen, load_help_markdown
+
+    install("cmds", COMMANDS_PLUGIN)
+    plugin_module = None
+
+    async def check(app, pilot, select, shown, _status):
+        nonlocal plugin_module
+        plugin_module = type(app.plugin.obj)
+        notifications = []
+        app.notify = lambda message, **kwargs: notifications.append((message, kwargs.get("severity")))
+        assert list(app.plugin_commands) == ["ones", "async", "fails", "taken", "obj", "dialog-first"]
+        assert app._plugin_command_keys == ["ctrl+g", "f11", "ctrl+t"]  # not ctrl+q: must-tui's own
+
+        async def no_metadata(*_args, **_kwargs):
+            return []
+
+        async def no_plot(_self, _name):  # offline: no MUST request
+            return None
+
+        monkeypatch.setattr(must_app, "get_parameter_metadata", no_metadata)
+        monkeypatch.setattr(must_app.MUSTApp, "_plot_parameter", no_plot)
+        option_list = app.screen.query_one("#parameter-list", OptionList)
+        option_list.focus()
+        option_list.highlighted = 1
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.selected_parameter == "XYZ00002"
+
+        async def press_and_wait(key):
+            await pilot.press(key)
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+
+        await press_and_wait("ctrl+g")  # a plain function: on a worker thread
+        assert plugin_module.calls[-1] == ("ones", False, None)
+        assert app.group == "Ones" and select.value == "Ones" and shown() == ["XYZ00001 [par 1]"]
+        assert ("selected=XYZ00002 plotted=[]", "information") in notifications
+
+        await press_and_wait("f11")  # async: on the event loop
+        assert plugin_module.calls[-1] == ("async", True, "Ones")
+        assert app.group is None and len(shown()) == 3
+
+        await press_and_wait("ctrl+t")
+        assert any("'Failing command' failed: There is no parameter group 'No such group'." == message
+                   and severity == "error" for message, severity in notifications)
+        assert "fails" in app.plugin_commands  # still there: it may work next time
+
+        palette = {command.title: command for command in app.get_system_commands(app.screen)}
+        assert palette["Select Ones"].help == "Only the ones. (Ctrl+G)"
+        assert palette["Object command"].help == "Plugin Cmds"
+        palette["Object command"].callback()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert ("object ran", "information") in notifications
+
+        # The search field has focus when the app starts: the key works there too.
+        app.screen.query_one("#input-search").focus()
+        await pilot.pause()
+        await press_and_wait("ctrl+g")
+        assert app.group == "Ones" and app.screen.query_one("#input-search").value == ""
+        app.select_group(None)
+
+        # Through the command palette itself (its callback runs once the palette has closed).
+        await pilot.press("ctrl+p")
+        await pilot.pause()
+        await pilot.press(*"select ones")
+        await pilot.pause(0.5)
+        await press_and_wait("enter")
+        assert app.group == "Ones" and isinstance(app.screen, MainScreen)
+        app.select_group(None)
+
+        # A main-screen change while a dialog is open is refused, not half applied.
+        palette["Dialog then group"].callback()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert app.group is None and not select.value == "Twos"
+        assert any(
+            "'Dialog then group' failed: the main screen isn't showing" in message for message, _ in notifications
+        )
+        await pilot.press("escape")
+        await pilot.pause()
+
+        help_text = load_help_markdown(app.plugin.name, list(app.plugin_commands.values()))
+        assert "### Plugin Cmds" in help_text and "| `Ctrl+G` | Select Ones | Only the ones. |" in help_text
+        assert "| – | Object command |  |" in help_text
+
+        # Switching the plugin away takes its keys and commands with it.
+        await app.switch_plugin(None)
+        await pilot.pause()
+        assert app.plugin_commands == {} and "ctrl+g" not in app._bindings.key_to_bindings
+        assert not [c for c in app.get_system_commands(app.screen) if c.title == "Select Ones"]
+        calls = len(plugin_module.calls)
+        await press_and_wait("ctrl+g")
+        assert len(plugin_module.calls) == calls and isinstance(app.screen, MainScreen)
+        assert "### Plugin" not in load_help_markdown(None, [])
+
+    _run_app_with_groups(monkeypatch, profile("cmds"), check)
+
+
+def test_command_context_sets_the_time_range_and_shows_markdown(monkeypatch, install):
+    from must_tui.dialogs import PluginMarkdownDialog
+    from must_tui.plugin_context import CommandContext
+
+    install("demo", SIMPLE_PLUGIN)
+
+    async def check(app, pilot, _select, _shown, _status):
+        reloads = []
+        monkeypatch.setattr(app, "reload_plotted_parameters", lambda *a, **k: reloads.append(app.time_range))
+        context = CommandContext(app, "demo")
+        start = datetime.datetime(2026, 1, 1, 1, 0, tzinfo=datetime.timezone(datetime.timedelta(hours=1)))
+        context.set_time_range(start, datetime.datetime(2026, 1, 2))
+        assert app.time_range.start == datetime.datetime(2026, 1, 1, 0, 0)  # converted to naive UTC
+        assert context.time_range == app.time_range and reloads == [app.time_range]
+        with pytest.raises(ValueError, match="must be before"):
+            context.set_time_range(datetime.datetime(2026, 1, 2), datetime.datetime(2026, 1, 1))
+
+        context.show_markdown("Title", "Some *text*.")
+        await pilot.pause()
+        assert isinstance(app.screen, PluginMarkdownDialog)
+        assert app.screen._markdown == "# Title\n\nSome *text*."
+
+    _run_app_with_groups(monkeypatch, profile(), check)

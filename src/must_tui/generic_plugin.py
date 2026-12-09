@@ -9,6 +9,9 @@ The groups, in this order:
 - "Numeric", "Status", "Text": by the PCF category (`PCF_CATEG`: N, S, T).
 - "Synthetic": parameters with PCF nature (`PCF_NATUR`) D, H or S (dynamic OL, hardcoded, saved synthetic).
 - "Subsystem <id>": by the PCF subsystem (`PCF_SUBSYS`), sorted by id.
+
+Its commands (command palette, `Ctrl+P`): "Show the subsystem group of the selected parameter" (`Ctrl+G`) and
+"Parameter group summary".
 """
 
 from __future__ import annotations
@@ -60,6 +63,50 @@ class GenericPlugin:
         for subsystem in sorted(by_subsystem):
             groups[f"Subsystem {subsystem}"] = by_subsystem[subsystem]
         return groups
+
+
+    def commands(self) -> list[dict]:
+        return [
+            {
+                "id": "subsystem-group",
+                "title": "Show the subsystem group of the selected parameter",
+                "help": "Limit the parameter list to the subsystem of the parameter last picked.",
+                "key": "ctrl+g",
+                "run": self.select_subsystem_group,
+            },
+            {
+                "id": "group-summary",
+                "title": "Parameter group summary",
+                "help": "The groups and their number of parameters.",
+                "run": self.show_group_summary,
+            },
+        ]
+
+    @staticmethod
+    def select_subsystem_group(context) -> None:
+        name = context.selected_parameter
+        if not name:
+            context.notify("Pick a parameter first.", severity="warning")
+            return
+        subsystem = str(context.mib.get(name, {}).get("subsys", "")).strip()
+        if not subsystem:
+            context.notify(f"{name} has no subsystem in the MIB.", severity="warning")
+            return
+        context.select_group(f"Subsystem {subsystem}")
+
+    @staticmethod
+    def show_group_summary(context) -> None:
+        catalog = set(context.catalog)
+        rows = [f"| {name} | {len(members & catalog):,} |" for name, members in context.groups.items()]
+        if not rows:
+            context.notify("There are no parameter groups (yet).", severity="warning")
+            return
+        selected = context.group or "all parameters"
+        context.show_markdown(
+            "Parameter groups",
+            f"{len(catalog):,} parameters; showing: {selected}.\n\n| Group | Parameters |\n| --- | --- |\n"
+            + "\n".join(rows),
+        )
 
 
 def create_plugin(context) -> GenericPlugin:

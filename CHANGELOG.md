@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Plot
+
+- `Escape` stops loading plot data that takes long (e.g. a parameter over a long time range): the samples that
+  arrived are plotted, with a warning that the data is incomplete. A line above the plot shows the progress
+  (samples so far). When fetching the plotted parameters again for a new time range, `Escape` keeps the earlier
+  data of the parameters not fetched yet.
+
 ### Plugins
 
 - A mission can name a plugin (`"plugin": "<name>"` in the config, or `MUST_TUI_PLUGIN`): a package that registers
@@ -14,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in the parameter list. See the new "Mission plugins" page.
 - A plugin can define parameter groups (`parameter_groups` hook): a selector next to the search field then limits
   the parameter list, and the search, to one group.
+- A plugin can add commands (`commands` hook): they are in the command palette (`Ctrl+P`) and the help (`F1`), and
+  can have a key (Ctrl+letter or a function key that must-tui doesn't use). The `generic` plugin has two: `Ctrl+G`
+  shows the subsystem group of the selected parameter, and "Parameter group summary" lists the groups.
 - `must-tui --list-plugins` lists the installed plugins; `F10` shows them in the app and switches to another plugin
   (or none) for the rest of the session, without changing the config file.
 - A built-in, optional plugin, `generic` (`MUST_TUI_PLUGIN=generic`), groups the parameters by PCF category,

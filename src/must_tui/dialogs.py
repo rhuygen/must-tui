@@ -112,6 +112,10 @@ class MibInfoDialog(HelpDialog):
     """The MIB info popup (F9): the Markdown from `mib_source.mib_info_markdown()`, in a wider box than the help."""
 
 
+class PluginMarkdownDialog(HelpDialog):
+    """Markdown text from a plugin command (`CommandContext.show_markdown()`), in the same wide box as the MIB info."""
+
+
 YAxisRangeResult = Union[tuple, str, None]
 """The dialog's result: an explicit `(ymin, ymax)`, the string `"auto"`, or `None` for cancelled."""
 

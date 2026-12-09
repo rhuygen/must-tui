@@ -30,6 +30,14 @@ The API reference below is generated from source files in src/must_tui.
 
 ::: must_tui.plugins
 
+## must_tui.plugin_context
+
+::: must_tui.plugin_context
+
+## must_tui.generic_plugin
+
+::: must_tui.generic_plugin
+
 ## must_tui.config_init
 
 ::: must_tui.config_init

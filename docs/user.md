@@ -129,7 +129,8 @@ status bar shows the data provider in use, and each mission remembers its own re
 A mission can name a plugin with mission-specific behaviour, e.g. `"plugin": "plato"`; see
 [Mission plugins](plugins.md). When the plugin defines parameter groups, a selector to the right of the Regex checkbox
 limits the parameter list (and the search) to one group. `F10` lists the installed plugins and switches to
-another one for the rest of the session.
+another one for the rest of the session. A plugin's commands are in the command palette (`Ctrl+P`); the help (`F1`)
+lists them and their keys.
 
 ### MIB
 

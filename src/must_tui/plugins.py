@@ -21,8 +21,9 @@ behaves as without that hook.
 from __future__ import annotations
 
 import importlib.metadata
+import re
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Callable, Iterable, Protocol, runtime_checkable
 
 from egse.log import logger
 
@@ -61,6 +62,11 @@ class MustTuiPlugin(Protocol):
       in a selector above the parameter list, in this order. `catalog` maps the MIB names known to MUST to their
       metadata, `mib` the loaded PCF (MIB name → fields). Called on a worker thread (it may be slow) after every
       catalog or MIB (re)load. Names not in the catalog are ignored.
+    - `commands() -> list[dict]` — commands for the command palette (`Ctrl+P`), each optionally on a key. A command
+      is a dict (or an object with these attributes): `id` (letters, digits, `_.-`), `title`, `run` (a callable
+      taking a `must_tui.plugin_context.CommandContext`; a plain function runs on a worker thread, an `async` one on
+      the event loop), and optionally `help` and `key` (`"ctrl+<letter>"` or `"f<n>"`; refused when must-tui or
+      Textual already uses it). Called when the plugin is loaded.
     """
 
     name: str
@@ -256,3 +262,98 @@ def parameter_groups_from_plugin(
             continue
         result[name] = frozenset(member for member in names if isinstance(member, str))
     return result
+
+
+COMMAND_ID_PATTERN = re.compile(r"[A-Za-z0-9_.-]+")
+"""What a command id may contain: it ends up inside a Textual action string (`plugin_command('<id>')`)."""
+
+PLUGIN_KEY_PATTERN = re.compile(r"ctrl\+[a-z]|f([1-9]|1[0-9]|2[0-4])")
+"""The keys a plugin command may use: Ctrl+letter or a function key. Plain letters would be typed into the focused
+search field instead."""
+
+TERMINAL_KEYS = frozenset({"ctrl+h", "ctrl+i", "ctrl+m"})
+"""Keys that terminals send as backspace, tab and enter."""
+
+
+@dataclass(frozen=True)
+class PluginCommand:
+    """A command from a plugin's `commands()` hook."""
+
+    id: str
+    title: str
+    run: Callable[[Any], Any] = field(repr=False)
+    help: str = ""
+    key: str | None = None
+    """The key (Textual key id, e.g. `ctrl+g`), or `None` for the command palette only."""
+
+
+def _command_field(item: Any, name: str) -> Any:
+    return item.get(name) if isinstance(item, dict) else getattr(item, name, None)
+
+
+def commands_from_plugin(plugin: LoadedPlugin) -> list[PluginCommand]:
+    """Call the plugin's `commands` hook and check its result. Invalid commands are logged and left out."""
+
+    items = plugin.call("commands", default=[])
+    if not isinstance(items, (list, tuple)):
+        logger.error(f"Plugin {plugin.name}: commands() must return a list, not {type(items).__name__}.")
+        return []
+    commands: list[PluginCommand] = []
+    seen: set[str] = set()
+    for item in items:
+        command_id, title, run = (_command_field(item, name) for name in ("id", "title", "run"))
+        help_text, key = _command_field(item, "help"), _command_field(item, "key")
+        if not isinstance(command_id, str) or not COMMAND_ID_PATTERN.fullmatch(command_id) or command_id in seen:
+            logger.error(
+                f"Plugin {plugin.name}: ignoring command {command_id!r}: its id is missing, invalid or used twice."
+            )
+            continue
+        if not isinstance(title, str) or not title.strip() or not callable(run):
+            logger.error(f"Plugin {plugin.name}: ignoring command {command_id!r}: it needs a title and a callable run.")
+            continue
+        seen.add(command_id)
+        commands.append(
+            PluginCommand(
+                id=command_id,
+                title=title.strip(),
+                run=run,
+                help=help_text.strip() if isinstance(help_text, str) else "",
+                key=key.strip().lower() if isinstance(key, str) and key.strip() else None,
+            )
+        )
+    return commands
+
+
+def check_command_keys(
+    commands: Iterable[PluginCommand], reserved: Iterable[str], plugin_name: str = "plugin"
+) -> tuple[list[PluginCommand], list[str]]:
+    """Drop the keys that a plugin command can't have (the command stays, in the command palette).
+
+    A key must match `PLUGIN_KEY_PATTERN`, not be in `reserved` (keys must-tui and Textual use) or `TERMINAL_KEYS`,
+    and not be taken by an earlier command.
+
+    Returns:
+        The commands (with `key=None` where it was dropped), and a message per dropped key.
+    """
+
+    taken = set(reserved) | TERMINAL_KEYS
+    result: list[PluginCommand] = []
+    warnings: list[str] = []
+    for command in commands:
+        key = command.key
+        if key is not None:
+            problem = None
+            if not PLUGIN_KEY_PATTERN.fullmatch(key):
+                problem = "only Ctrl+letter and function keys can be used"
+            elif key in taken:
+                problem = "it is already in use"
+            if problem:
+                warnings.append(
+                    f"Plugin {plugin_name}: command '{command.title}' gets no key {key!r} ({problem}); "
+                    "it is in the command palette (Ctrl+P)."
+                )
+                command = PluginCommand(command.id, command.title, command.run, command.help, None)
+            else:
+                taken.add(key)
+        result.append(command)
+    return result, warnings

@@ -31,7 +31,8 @@ the previous plugin stay registered until must-tui stops.
 must-tui comes with one optional plugin, `generic`, for any mission with a MIB. It groups the parameters by
 generic SCOS-2000 PCF fields: "Not in the MIB" (parameters MUST knows but the MIB doesn't describe), "Numeric",
 "Status" and "Text" (`PCF_CATEG`), "Synthetic" (`PCF_NATUR` D, H or S), and "Subsystem <id>" (`PCF_SUBSYS`).
-Try it with:
+It has two commands: "Show the subsystem group of the selected parameter" (`Ctrl+G`) and "Parameter group summary"
+(command palette only). Try it with:
 
 ```bash
 MUST_TUI_PLUGIN=generic must-tui
@@ -86,6 +87,7 @@ A hook that raises an exception is logged and not called again in that session.
 | `parameter_description(mib_name, metadata, mib_info)` | per parameter, whenever the catalog or the MIB is (re)loaded | The description shown in brackets after the name in the parameter list (and searched). `metadata` is the parameter's MUST metadata, `mib_info` its PCF fields (empty when the MIB doesn't have it). Return `None` to keep must-tui's own choice. Called for every parameter, so keep it fast. |
 
 | `parameter_groups(catalog, mib)` | after every catalog or MIB (re)load, on a worker thread | Named groups of parameters, offered in a selector next to the search field: `{"Camera N1": ["NC01A001", …], …}`, shown in this order. `catalog` maps the MIB names known to MUST to their metadata, `mib` the loaded PCF (MIB name → fields). Members are MIB names; names that aren't in the catalog are ignored, and the selector shows per group how many are. An invalid group is logged and left out. |
+| `commands()` | at load (and after an `F10` switch) | Commands for the command palette (`Ctrl+P`), each optionally on a key; see [Commands](#commands). |
 
 ### Parameter groups
 
@@ -107,5 +109,57 @@ class PlatoPlugin:
         return dict(sorted(groups.items()))
 ```
 
-More hooks (extra keys and commands, derived parameters) will follow; the API version goes up when a plugin using
-one would misbehave on an older must-tui.
+### Commands
+
+`commands()` returns a list of commands; each is a dict (or an object with these attributes):
+
+| Field | |
+|---|---|
+| `id` | Unique within the plugin; letters, digits, `_`, `.` and `-`. |
+| `title` | Shown in the command palette and the help (`F1`). |
+| `run` | Called with a `CommandContext` (below) when the command is chosen. |
+| `help` | Optional: one line, shown under the title in the palette. |
+| `key` | Optional: `"ctrl+<letter>"` or `"f<n>"`. A key must-tui, its widgets or Textual already use is refused with a warning; the command is then only in the palette. Mind the terminal (Ctrl+S, Ctrl+B in tmux) and that F11 is often its full-screen key. |
+
+Every command is in the command palette (`Ctrl+P`, while the main screen shows), and the help (`F1`) lists the active
+plugin's commands with their keys. A plain function runs on a worker thread, so a slow one doesn't freeze the UI; an
+`async def` one runs on the event loop and must not block. An exception is shown as an error; the command stays
+available. A thread can't be stopped: when must-tui quits while a plain-function command still runs, the window
+closes at once but the process only ends when the command returns.
+
+The `CommandContext` (`must_tui.plugin_context`) is the command's view of the app:
+
+| Attribute / method | |
+|---|---|
+| `profile`, `plugin_name` | The mission profile and the plugin's name. |
+| `catalog`, `mib` | The parameters MUST knows (MIB name → MUST metadata) and the loaded PCF (MIB name → fields). Read only. |
+| `groups`, `group` | The plugin's parameter groups (name → MIB names) and the selected group (`None`: all). |
+| `selected_parameter` | The MIB name of the parameter last picked, or `None`. |
+| `plotted_parameters` | The MIB names of the plotted parameters. |
+| `time_range` | The plot's time range (`start`, `end`: naive `datetime`s in UTC). |
+| `notify(message, severity="information")` | A notification (`information`, `warning` or `error`). |
+| `show_markdown(title, markdown)` | A dialog with Markdown text. |
+| `select_parameter(mib_name)` | Pick a parameter as in the list: its MIB info, metadata and plot. |
+| `select_group(name)` | Select a parameter group (`None`: all); `ValueError` for an unknown group. |
+| `set_time_range(start, end)` | Set the plot's time range (an aware `datetime` is converted to UTC) and fetch the plotted parameters again; `ValueError` unless `start < end`. |
+
+The methods can be called from either kind of command. `select_parameter()`, `select_group()` and
+`set_time_range()` change the main screen, so they raise `RuntimeError` while a dialog is open (also the one of
+`show_markdown()`: call that last). Use only what is listed here, not the app behind it.
+
+```python
+class PlatoPlugin:
+    def commands(self):
+        return [{"id": "camera", "title": "Show the camera of the selected parameter", "key": "ctrl+g",
+                 "run": self.show_camera}]
+
+    def show_camera(self, context):
+        name = context.selected_parameter
+        if name is None:
+            context.notify("Pick a parameter first.", severity="warning")
+            return
+        context.show_markdown(name, f"Camera: {camera_of(name)}")  # camera_of(): the plugin's own lookup
+```
+
+More hooks (derived parameters) will follow; the API version goes up when a plugin using one would misbehave on an
+older must-tui.
